@@ -1,0 +1,196 @@
+import { test, expect } from '@playwright/test'
+import { localRelay } from './relay.mjs'
+import { advancing, clip, delay, frame, inSync, live } from './browser.mjs'
+
+// Only the development harness exposes the transport to these fault injections.
+// Neither this entry point nor the relay is in Vite's production graph.
+test.skip(live, 'Local development probe')
+const url = 'http://localhost:5173/watch-party/tests/probe.html'
+async function probe(browser, scenario) {
+  const contexts = []
+  const relay = localRelay()
+  const open = async (host) => {
+    const c = await browser.newContext()
+    contexts.push(c)
+    await relay(c)
+    const p = await c.newPage()
+    try {
+      await p.goto(host ? await host.evaluate(() => window.party.link) : url)
+    } catch {
+      throw new Error('Test harness unavailable')
+    }
+    await p.waitForFunction(() => window.opened)
+    await p.click('body', { position: { x: 3, y: 3 } })
+    if (host) await p.waitForFunction(() => window.party.received > 0)
+    return p
+  }
+  try {
+    const h = await open()
+    const a = await open(h)
+    const start = async (file = clip) => {
+      await h.setInputFiles('input', file)
+      await h.waitForFunction(() => window.party.info)
+      await h.click('button')
+    }
+    await scenario({ h, a, open: () => open(h), start })
+  } finally {
+    await Promise.all(contexts.map((c) => c.close()))
+  }
+}
+
+test('bounded serving, no middle bytes, forged controls, corrupt, delayed, duplicate and stale data', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ h, a, start }) => {
+    await h.evaluate(() => {
+      const x = window.party.transfer,
+        wire = x.wire
+      let first = true
+      window.sent = []
+      x.wire = {
+        send: async (data, opts) => {
+          const { key, id } = opts.metadata
+          window.sent.push([Number(id.split('-')[0]), key.split('.')[1]])
+          if (first && id !== '0-0') {
+            first = false
+            const corrupt = data.slice()
+            corrupt[0] ^= 1
+            await wire.send(corrupt, opts)
+            return
+          }
+          if (id === '2-0') {
+            await new Promise((resolve) => setTimeout(resolve, 160))
+            await wire.send(data, opts)
+            await wire.send(data, opts).catch(() => {})
+          } else await wire.send(data, opts)
+        },
+      }
+    })
+    await start()
+    await advancing(a, 1)
+    const guarded = await a.evaluate(async () => {
+      const p = window.party
+      try {
+        await p.timeline.send({ ...p.state, mode: 'ended', seq: 9999 })
+        return false
+      } catch {
+        return true
+      }
+    })
+    expect(guarded).toBeTruthy()
+    await h.click('button')
+    await inSync([h, a])
+    const first = await a.evaluate(() => {
+      const x = window.party.transfer
+      return {
+        corrupt: x.corrupt,
+        retries: x.retries,
+        key: x.key,
+        fromHost: x.fromHost,
+        net: x.raw,
+        cached: x.cached,
+      }
+    })
+    expect(first.corrupt).toBe(1)
+    expect(first.retries).toBeGreaterThan(0)
+    expect(first.net).toBeGreaterThan(first.fromHost)
+    expect(first.cached).toBe(first.fromHost)
+    const refused = await h.evaluate(() => window.party.transfer.rejected)
+    await a.evaluate(async () => {
+      const p = window.party,
+        x = p.transfer
+      for (const data of [
+        { id: '44-0' },
+        { id: '1-999' },
+        { id: '1-0', offset: 32000 },
+        { id: '1-0', key: 'expired' },
+      ])
+        await x.pull.send({ key: x.key, ...data }, { target: p.admin })
+    })
+    await expect.poll(() => h.evaluate(() => window.party.transfer.rejected)).toBe(refused + 4)
+    await h.evaluate(() => window.party.seek(88))
+    await a.waitForFunction(
+      () =>
+        Math.abs(window.party.video.currentTime - 88) < 0.05 && window.party.video.readyState >= 2,
+    )
+    await h.evaluate(async (old) => {
+      const p = window.party,
+        x = p.transfer
+      await x.wire
+        .send(new Uint8Array(2048), {
+          target: [...p.people.keys()].find((id) => id !== p.me),
+          metadata: { key: old, id: '1-0' },
+        })
+        .catch(() => {})
+    }, first.key)
+    const actual = await h.evaluate(() => [...new Set(window.sent.map((i) => i[0]))])
+    console.log(
+      'Sent segment IDs, refusals, corruptions and retries',
+      actual,
+      refused + 4,
+      first.corrupt,
+      first.retries,
+    )
+    expect(actual.every((n) => n <= 10 || (n >= 45 && n <= 53))).toBeTruthy()
+    expect(await a.evaluate(() => window.party.transfer.corrupt)).toBe(1)
+    for (const t of [40, 1, 105, 32, 67, 6]) {
+      await h.evaluate((t) => window.party.seek(t), t)
+      await a.waitForFunction(
+        (t) =>
+          Math.abs(window.party.video.currentTime - t) < 0.06 && window.party.video.readyState >= 2,
+        t,
+      )
+      expect(await a.evaluate(() => window.party.transfer.cached)).toBeLessThan(2400000)
+    }
+    await h.evaluate(() => window.party.stop())
+    await a.waitForFunction(() => !window.party.active)
+    const before = await h.evaluate(() => window.party.transfer.upload)
+    await delay(1100)
+    expect(await h.evaluate(() => window.party.transfer.upload)).toBe(before)
+    expect(await a.evaluate(() => window.party.transfer.cached)).toBe(0)
+  })
+})
+
+test('in-flight forwarding peer departure and interrupted host snapshots', async ({ browser }) => {
+  await probe(browser, async ({ h, a, open, start }) => {
+    const b = await open()
+    await a.waitForFunction(() => window.party.people.size === 3)
+    await b.evaluate(() => {
+      const x = window.party.transfer,
+        wire = x.wire
+      x.wire = {
+        send: async (...args) => {
+          window.inFlight = true
+          await new Promise((r) => setTimeout(r, 750))
+          return wire.send(...args)
+        },
+      }
+    })
+    await start()
+    await b.waitForFunction(() => window.inFlight, null, { timeout: 11000 })
+    await b.close()
+    await advancing(a, 2)
+    await inSync([h, a])
+    await h.evaluate(() => {
+      const p = window.party
+      window.timeline = p.timeline
+      p.timeline = { send: async () => {} }
+    })
+    await a.waitForFunction(() => window.party.offline > 0, null, { timeout: 9000 })
+    const stopped = await frame(a)
+    expect(stopped.paused).toBe(true)
+    expect(await a.evaluate(() => window.party.transfer.cached)).toBe(0)
+    const time = Date.now()
+    await h.evaluate(() => {
+      window.party.timeline = window.timeline
+      window.party.send()
+    })
+    await advancing(a, 5)
+    await inSync([h, a])
+    console.log('Convergence after host heartbeat recovery (ms)', Date.now() - time)
+    await h.close()
+    await a.waitForFunction(() => window.party.offline > 0, null, { timeout: 9000 })
+    await a.waitForFunction(() => window.ended, null, { timeout: 24000 })
+    expect(await a.evaluate(() => window.party.transfer.cached)).toBe(0)
+  })
+})

@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Local transport tests</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <video playsinline></video>
+    <input type="file" />
+    <button>Start</button>
+    <script type="module">
+      import { Party } from '../src/party'
+      import { readInvite } from '../src/protocol'
+      const invite = readInvite(location.href, location.href)
+      if (location.hash && !invite) throw new Error('Invalid test configuration')
+      const p = (window.party = new Party(
+        document.querySelector('video'),
+        { name: invite ? 'Viewer' : 'Host', invite, assist: true },
+        {
+          chat: () => {},
+          redraw: () => {},
+          end: () => {
+            p.close()
+            window.ended = true
+          },
+        },
+      ))
+      await p.open()
+      document.querySelector('input').onchange = (e) => p.select(e.target.files[0])
+      document.querySelector('button').onclick = () => p.toggle()
+      window.opened = true
+    </script>
+  </body>
+</html>

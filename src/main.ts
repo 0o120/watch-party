@@ -1,0 +1,644 @@
+import {
+  createIcons,
+  CircleQuestionMark,
+  Settings2,
+  Link2,
+  LogOut,
+  UserRound,
+  Play,
+  ArrowLeft,
+  LockKeyhole,
+  FileVideoCamera,
+  Popcorn,
+  Pause,
+  SkipBack,
+  RotateCcw,
+  RotateCw,
+  Radio,
+  Volume2,
+  VolumeX,
+  Maximize,
+  Clapperboard,
+  FolderOpen,
+  Square,
+  Activity,
+  ChevronDown,
+  Users,
+  MessageCircle,
+  MessagesSquare,
+  Smile,
+  SendHorizontal,
+  X,
+} from 'lucide'
+import { Party, type Line, type Options } from './party'
+import { bufferAt, clean, readInvite } from './protocol'
+import './style.css'
+
+createIcons({
+  icons: {
+    CircleHelp: CircleQuestionMark,
+    Settings2,
+    Link2,
+    LogOut,
+    UserRound,
+    Play,
+    ArrowLeft,
+    LockKeyhole,
+    FileVideo: FileVideoCamera,
+    Popcorn,
+    Pause,
+    SkipBack,
+    RotateCcw,
+    RotateCw,
+    Radio,
+    Volume2,
+    VolumeX,
+    Maximize,
+    Clapperboard,
+    FolderOpen,
+    Square,
+    Activity,
+    ChevronDown,
+    Users,
+    MessageCircle,
+    MessagesSquare,
+    Smile,
+    SendHorizontal,
+    X,
+  },
+})
+const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
+const field = (id: string) => $<HTMLInputElement>(id)
+const show = (id: string, on = true) => ($(id).hidden = !on)
+function text(id: string, value: string) {
+  if ($(id).textContent !== value) $(id).textContent = value
+}
+function label(id: string, value: string) {
+  $(id).setAttribute('aria-label', value)
+  $(id).title = value
+}
+function button(id: string, value: string) {
+  $(id).querySelector('span')!.textContent = value
+}
+function tag(name: string, content: string, style = '') {
+  const el = document.createElement(name)
+  el.textContent = content
+  el.className = style
+  return el
+}
+const v = $<HTMLVideoElement>('film'),
+  dlg = $<HTMLDialogElement>('dialog')
+const base = location.origin + location.pathname
+let party: Party | undefined
+let joining = false
+let invite = readInvite(location.href, base)
+let turnConfig: Options['turn']
+let unread = 0
+let scrolled = false
+let seeking = false
+let renderId = 0
+let peopleKey = ''
+let closedChat = false
+let copyTimer = 0
+let lastBuffer = 0
+let risk = 0
+const mediaKeys = [
+  'play',
+  'pause',
+  'seekto',
+  'seekforward',
+  'seekbackward',
+  'nexttrack',
+  'previoustrack',
+  'stop',
+] as const
+const messages = $('messages')
+function panel(id: string, heading: string) {
+  for (const child of dlg.querySelectorAll('section')) child.hidden = child.id !== id
+  text('heading', heading)
+  dlg.showModal()
+}
+$('help').onclick = () => panel('about', 'How it works')
+$('settings').onclick = () => panel('connection', 'Connection settings')
+dlg.onclose = () => {
+  field('manualLink').value = ''
+}
+field('turn').oninput = () => field('turn').setCustomValidity('')
+$('turnForm').onsubmit = (e) => {
+  e.preventDefault()
+  const url = field('turn').value.trim()
+  if (
+    url &&
+    !/^turns?:(?:[a-z0-9.-]+|\[[a-f0-9:]+\])(?::\d{1,5})?(?:\?transport=(?:tcp|udp))?$/i.test(url)
+  ) {
+    field('turn').setCustomValidity('Enter a TURN or TURNS address without embedded credentials.')
+    field('turn').reportValidity()
+    return
+  }
+  turnConfig = url
+    ? { urls: url, username: field('turnName').value, credential: field('turnPass').value }
+    : undefined
+  dlg.close()
+}
+function home(join: boolean, message = '') {
+  joining = join
+  show('entryMessage', !!message)
+  text('entryMessage', message)
+  show('linkField', join && !invite)
+  field('link').required = join && !invite
+  show('disclosure', join)
+  text('title', join ? 'Join a watch party' : 'Watch together')
+  button('start', join ? 'Join & watch' : 'Create room')
+  show('join', !join)
+  show('back', join)
+  show('room', false)
+  show('roomTools', false)
+  show('lobby')
+  show('lobbyTools')
+  document.body.classList.remove('watching')
+}
+home(
+  !!location.hash,
+  location.hash && !invite ? 'This invite is invalid. Paste a complete Watch Party link.' : '',
+)
+$('join').onclick = () => {
+  home(true)
+  field('link').focus()
+}
+$('back').onclick = () => {
+  history.replaceState(null, '', location.pathname)
+  invite = undefined
+  field('link').value = ''
+  home(false)
+}
+$('entry').onsubmit = (e) => {
+  e.preventDefault()
+  const name = clean(field('name').value)
+  if (!name) {
+    home(joining, 'Please enter a display name.')
+    field('name').focus()
+    return
+  }
+  if (joining) {
+    invite = invite ?? readInvite(field('link').value, base)
+    if (!invite) {
+      home(true, 'Paste the complete invite from this Watch Party site.')
+      return
+    }
+    history.replaceState(null, '', base + '#v=1&room=' + invite.room + '&key=' + invite.key)
+  }
+  void open({ name, invite, assist: field('assist').checked, turn: turnConfig })
+}
+async function open(opts: Options) {
+  if (party) return
+  if (!window.isSecureContext || !window.RTCPeerConnection) {
+    home(joining, 'Open this site over HTTPS in a browser with WebRTC support.')
+    return
+  }
+  try {
+    const p = (party = new Party(v, opts, {
+      chat: addLine,
+      redraw: () => {
+        if (party?.me) render()
+      },
+      end: leave,
+    }))
+    $<HTMLButtonElement>('start').disabled = true
+    await Promise.race([
+      p.open(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 12000)),
+    ])
+    if (p !== party || !p.me) return
+    show('lobby', false)
+    show('lobbyTools', false)
+    show('room')
+    show('roomTools')
+    document.body.classList.add('watching')
+    show('copy', p.host)
+    button('leave', p.host ? 'End room' : 'Leave')
+    label('leave', p.host ? 'End room' : 'Leave room')
+    show('inRoomAssist', !p.host)
+    field('forwarding').checked = opts.assist
+    show('transport', p.host)
+    show('sync', !p.host)
+    show('scrub', p.host)
+    show('progress', !p.host)
+    $('roster').removeAttribute('open')
+    if (innerWidth > 760) $('roster').setAttribute('open', '')
+    chatToggle(false)
+    show('empty')
+    field('link').value = ''
+    setupMediaSession(p)
+    render()
+    renderId = window.setInterval(render, 180)
+  } catch {
+    leave('Could not open the room. Check your connection and try again.', true)
+  } finally {
+    $<HTMLButtonElement>('start').disabled = false
+  }
+}
+function leave(reason = '', keep = false) {
+  const old = party
+  party = undefined
+  old?.close()
+  if ('mediaSession' in navigator)
+    for (const action of mediaKeys) {
+      try {
+        navigator.mediaSession.setActionHandler(action, null)
+      } catch {
+        /* Unsupported action. */
+      }
+    }
+  clearInterval(renderId)
+  clearTimeout(copyTimer)
+  button('copy', 'Copy invite')
+  dlg.close()
+  messages.replaceChildren()
+  $('people').replaceChildren()
+  $('metrics').replaceChildren()
+  peopleKey = ''
+  risk = lastBuffer = unread = 0
+  scrolled = seeking = false
+  field('message').value = ''
+  field('file').value = ''
+  show('picker', false)
+  show('unread', false)
+  show('latest', false)
+  if (document.fullscreenElement) void document.exitFullscreen()
+  $('stage').classList.remove('expanded')
+  if (!keep) {
+    invite = undefined
+    history.replaceState(null, '', location.pathname)
+  }
+  home(!!invite, reason)
+}
+$('retry').onclick = () => {
+  const opts = party?.opts
+  if (!opts) return
+  leave('', true)
+  window.setTimeout(() => void open(opts), 450)
+}
+$('leave').onclick = () => (party?.host ? panel('confirm', 'End the room for everyone?') : leave())
+$('end').onclick = () => leave('Room ended.')
+window.addEventListener('pagehide', () => party?.close())
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) leave('Reopen the invite to reconnect.', !!invite)
+})
+window.addEventListener('hashchange', () => {
+  if (!party) {
+    invite = readInvite(location.href, base)
+    home(!!location.hash)
+  }
+})
+$('copy').onclick = async () => {
+  const link = party?.link
+  if (!link) return
+  try {
+    await navigator.clipboard.writeText(link)
+    button('copy', 'Copied!')
+    clearTimeout(copyTimer)
+    copyTimer = window.setTimeout(() => button('copy', 'Copy invite'), 2100)
+  } catch {
+    field('manualLink').value = link
+    panel('manual', 'Copy invite')
+    field('manualLink').select()
+  }
+}
+function setupMediaSession(p: Party) {
+  if (!('mediaSession' in navigator)) return
+  for (const action of mediaKeys) {
+    try {
+      navigator.mediaSession.setActionHandler(action, (ev) => {
+        if (party !== p || !p.host || !p.active) return
+        if ((action === 'play' && v.paused) || (action === 'pause' && !v.paused)) p.toggle()
+        if (action === 'seekto' && ev.seekTime !== undefined) p.seek(ev.seekTime)
+        if (action === 'seekforward' || action === 'seekbackward')
+          p.seek(v.currentTime + (action === 'seekforward' ? 10 : -10))
+        if (action === 'stop') p.stop()
+      })
+    } catch {
+      /* Browser-specific action support. */
+    }
+  }
+}
+$('choose').onclick = $('change').onclick = () => field('file').click()
+field('file').onchange = () => {
+  const file = field('file').files?.[0]
+  if (file) party?.select(file)
+  field('file').value = ''
+}
+const stage = $('stage')
+stage.ondragover = (e) => {
+  e.preventDefault()
+  if (party?.host) stage.classList.add('drag')
+}
+stage.ondragleave = () => stage.classList.remove('drag')
+stage.ondrop = (e) => {
+  e.preventDefault()
+  stage.classList.remove('drag')
+  const file = e.dataTransfer?.files[0]
+  if (file && party?.host) party.select(file)
+}
+$('stop').onclick = () => party?.stop()
+$('bigPlay').onclick = $('play').onclick = () => party?.toggle()
+$('restart').onclick = () => party?.seek(0)
+$('rewind').onclick = () => party?.seek(v.currentTime - 10)
+$('forward').onclick = () => party?.seek(v.currentTime + 10)
+$('allow').onclick = () => {
+  party?.sync()
+  void party?.follower.play()
+}
+$('sync').onclick = () => party?.sync()
+field('forwarding').onchange = () => party?.assist(field('forwarding').checked)
+field('scrub').oninput = () => {
+  seeking = true
+  render()
+}
+field('scrub').onchange = () => {
+  seeking = false
+  party?.seek(+field('scrub').value)
+}
+field('volume').oninput = () => {
+  v.volume = +field('volume').value
+  v.muted = v.volume === 0
+}
+$('sound').onclick = () => {
+  v.muted = !v.muted
+  if (!v.muted && !v.volume) v.volume = 0.7
+  render()
+}
+$('full').onclick = async () => {
+  if (document.fullscreenElement) await document.exitFullscreen()
+  else if (stage.requestFullscreen && document.fullscreenEnabled) {
+    try {
+      await stage.requestFullscreen()
+    } catch {
+      stage.classList.toggle('expanded')
+    }
+  } else stage.classList.toggle('expanded')
+}
+v.ondblclick = () => $('full').click()
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') {
+    stage.classList.remove('expanded')
+    show('picker', false)
+  }
+  if (
+    !party ||
+    dlg.open ||
+    e.ctrlKey ||
+    e.altKey ||
+    e.metaKey ||
+    (e.target as HTMLElement)?.closest('input,textarea,button,summary,[contenteditable]')
+  )
+    return
+  if (e.key === ' ' && party.host) {
+    e.preventDefault()
+    party.toggle()
+  }
+  if (e.key === 'ArrowLeft' && party.host) party.seek(v.currentTime - 10)
+  if (e.key === 'ArrowRight' && party.host) party.seek(v.currentTime + 10)
+  if (e.key.toLowerCase() === 'm') $('sound').click()
+  if (e.key.toLowerCase() === 'f') $('full').click()
+})
+function resetUnread() {
+  unread = 0
+  show('unread', false)
+  show('latest', false)
+}
+function bottom() {
+  messages.scrollTop = messages.scrollHeight
+  scrolled = false
+  resetUnread()
+}
+function chatToggle(collapse: boolean) {
+  closedChat = collapse
+  $('chatTitle').setAttribute('aria-expanded', String(!collapse))
+  show('chatBody', !collapse)
+  $('side').classList.toggle('collapsed', collapse)
+  if (!collapse && !scrolled) bottom()
+}
+$('chatTitle').onclick = () => chatToggle(!closedChat)
+$('latest').onclick = bottom
+messages.onscroll = () => {
+  scrolled = messages.scrollHeight - messages.clientHeight - messages.scrollTop > 24
+  if (!scrolled && !closedChat) resetUnread()
+}
+function addLine(line: Line) {
+  if (!party) return
+  show('empty', false)
+  const el = tag('div', '', line.name ? 'line' : 'event')
+  if (line.name) {
+    const row = tag('div', '', 'byline')
+    row.append(tag('b', line.name))
+    if (line.host) row.append(tag('small', 'Host', 'badge'))
+    row.append(
+      tag('time', line.time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
+    )
+    el.append(row)
+  }
+  el.append(tag('span', line.text))
+  messages.append(el)
+  if (messages.childElementCount > 200) messages.firstElementChild!.remove()
+  if ((!closedChat && !scrolled) || line.mine) bottom()
+  else if (line.name) {
+    text('unread', String(++unread))
+    show('unread')
+    show('latest')
+  }
+}
+$('compose').onsubmit = (e) => {
+  e.preventDefault()
+  if (party?.chat(field('message').value)) field('message').value = ''
+  show('picker', false)
+  field('message').focus()
+}
+$('emoji').onclick = () => show('picker', !!$('picker').hidden)
+for (const emoji of ['🍿', '🎬', '😂', '❤️', '😮', '👏', '🔥', '🙈', '👍', '😭', '🥹', '🤯']) {
+  const btn = tag('button', emoji) as HTMLButtonElement
+  btn.type = 'button'
+  btn.onclick = () => {
+    const m = field('message')
+    if (m.value.length + emoji.length <= 600)
+      m.setRangeText(emoji, m.selectionStart!, m.selectionEnd!, 'end')
+    show('picker', false)
+    m.focus()
+  }
+  $('picker').append(btn)
+}
+function clock(t: number) {
+  const s = Math.max(0, Math.floor(t || 0)),
+    pad = (n: number) => String(n).padStart(2, '0')
+  return (
+    (s >= 3600 ? Math.floor(s / 3600) + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) +
+    ':' +
+    pad(s % 60)
+  )
+}
+function people(p: Party) {
+  const key = JSON.stringify([...p.people])
+  if (key === peopleKey) return
+  peopleKey = key
+  text('count', String(p.people.size))
+  $('people').replaceChildren()
+  for (const [id, user] of [...p.people].sort(
+    ([a], [b]) => Number(b === p.admin) - Number(a === p.admin),
+  )) {
+    const li = tag('li', '')
+    li.append(tag('span', Array.from(user.name)[0].toUpperCase(), 'avatar'), tag('b', user.name))
+    if (id === p.me) li.append(tag('small', 'You'))
+    if (id === p.admin) li.append(tag('small', 'Host', 'badge'))
+    $('people').append(li)
+  }
+  text('owner', p.people.get(p.admin)?.name ?? 'Waiting for host')
+}
+function diagnostics(p: Party, buffer: number) {
+  const x = p.transfer
+  const viewers = p.people.size - Number(p.people.has(p.admin))
+  const drift = p.follower.drift
+  const measures: Record<string, string> = {
+    Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
+    Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
+    'Playback rate': v.playbackRate.toFixed(3) + '×',
+    Viewers: String(viewers),
+    Upload: p.up.toFixed(2) + ' Mbps',
+    Download: p.down.toFixed(2) + ' Mbps',
+    'From host': String(x.fromHost) + ' B',
+    'From viewers': String(x.fromGuests) + ' B',
+    Forwarded: String(x.forwarded) + ' B',
+    Sent: String(x.upload) + ' B',
+    Retries: String(x.retries),
+    'Duplicate or invalid': String(x.raw - x.fromHost - x.fromGuests) + ' B',
+    Cached: String(x.cached) + ' B',
+    'First ICE path': p.path,
+    'Peer bytes appended': String(x.usableGuest) + ' B',
+    'First peer block': x.firstSample || '—',
+    'Latest peer block': x.sample || '—',
+    'Refused requests': String(x.rejected),
+    'Sent range': x.history.length
+      ? x.history.at(-1)!.start.toFixed(1) + '–' + x.history.at(-1)!.end.toFixed(1) + ' s'
+      : '—',
+    'Clock RTT': p.clock.samples.length ? p.clock.best.rtt.toFixed(1) + ' ms' : '—',
+  }
+  text(
+    'method',
+    !p.active
+      ? 'No broadcast'
+      : viewers < 2 || (p.state?.seeds.length ?? 0) < 2
+        ? 'Host only'
+        : p.host
+          ? 'Viewer sharing enabled'
+          : x.fromGuests
+            ? 'Peer-assisted playback'
+            : 'Receiving from host',
+  )
+  if (!$<HTMLDetailsElement>('details').open) return
+  const list = $('metrics')
+  if (!list.childElementCount) {
+    for (const k in measures) {
+      const div = tag('div', '')
+      div.append(tag('dt', k), tag('dd', ''))
+      list.append(div)
+    }
+  }
+  Object.values(measures).forEach((value, i) => {
+    const dd = list.children[i].lastElementChild!
+    if (dd.textContent !== value) dd.textContent = value
+  })
+}
+function render() {
+  const p = party
+  if (!p?.transfer) return
+  people(p)
+  const info = p.info,
+    buffer = bufferAt(v, p.host ? v.currentTime : p.target)
+  const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
+  const preview = !!info && !p.active
+  const retry = p.timedOut || (!p.host && !!p.error)
+  const blocked = !p.host && p.follower.blocked && !!info
+  show('choose', p.host && !p.loading && !info)
+  show('waiting', p.loading || (!p.host && (!info || !!p.error || !!p.offline)))
+  const wait = p.loading
+    ? 'Reading video…'
+    : p.offline
+      ? 'Reconnecting · ' + p.offline + 's'
+      : p.error
+        ? 'Playback unavailable'
+        : p.received
+          ? 'Waiting for the host to play a video'
+          : p.timedOut
+            ? 'Couldn’t reach the host'
+            : 'Connecting to host…'
+  text('waitText', wait)
+  show('retry', retry)
+  show('allow', blocked)
+  show('bigPlay', p.host && preview)
+  show('controls', !!info && !p.error)
+  show('editor', p.host && !!info)
+  show('stop', p.active)
+  show('spec', p.host && !!info)
+  if (info) {
+    text(
+      'spec',
+      [
+        info.width + ' × ' + info.height,
+        info.mime.split('"')[1],
+        clock(info.duration),
+        info.fps.toFixed(1) + ' fps',
+        info.mbps.toFixed(2) + ' Mbps average',
+      ].join('  ·  '),
+    )
+    const status = preview
+      ? 'Private preview'
+      : p.mode === 'paused'
+        ? p.host
+          ? 'Paused'
+          : 'Host paused'
+        : p.mode === 'finished'
+          ? 'Ended'
+          : p.mode === 'preparing' || p.mode === 'scheduled'
+            ? 'Preparing…'
+            : p.mode === 'buffering' || (p.mode === 'playing' && v.readyState < 3)
+              ? 'Buffering…'
+              : 'Playing'
+    show('status', !p.error && !p.offline)
+    text('status', status)
+    $('status').classList.toggle('live', status === 'Playing')
+    $('play').classList.toggle('alt', playing)
+    label('play', playing ? 'Pause' : p.mode === 'finished' ? 'Replay' : 'Play')
+    const t = seeking ? +field('scrub').value : v.currentTime
+    const scrub = field('scrub')
+    scrub.max = String(info.duration)
+    if (!seeking) scrub.value = String(t)
+    scrub.style.setProperty('--pos', (100 * t) / info.duration + '%')
+    const progress = $<HTMLProgressElement>('progress')
+    progress.max = info.duration
+    progress.value = t
+    text('time', clock(t) + ' / ' + clock(info.duration))
+  } else show('status', false)
+  $('sound').classList.toggle('alt', v.muted)
+  label('sound', v.muted ? 'Unmute' : 'Mute')
+  field('volume').value = String(v.muted ? 0 : v.volume)
+  if (
+    !p.host &&
+    p.mode === 'playing' &&
+    buffer < 3 &&
+    buffer < lastBuffer &&
+    p.down < (info?.mbps ?? 0)
+  )
+    risk++
+  else if (buffer > 4 || p.mode !== 'playing') risk = 0
+  lastBuffer = buffer
+  const warn =
+    p.error ||
+    p.notice ||
+    p.network ||
+    (p.timedOut
+      ? 'Check that the host is online and the link is complete. A restrictive network may require TURN.'
+      : risk > 5
+        ? 'Buffer is running low. A slower connection or video bitrate peak may interrupt playback.'
+        : '')
+  show('warning', !!warn)
+  text('warning', warn)
+  diagnostics(p, buffer)
+}

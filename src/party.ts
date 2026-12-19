@@ -1,0 +1,790 @@
+import {
+  joinRoom,
+  roles,
+  getRelaySockets,
+  type Room,
+  type JsonValue,
+  type MessageAction,
+  type TurnServerConfig,
+} from 'trystero'
+import {
+  bufferAt,
+  Clock,
+  clean,
+  GRACE,
+  MAX_CACHE,
+  MAX_FRAGMENT,
+  newer,
+  num,
+  project,
+  record,
+  STALE,
+  token,
+  validState,
+  type Info,
+  type Mode,
+  type Piece,
+  type Snapshot,
+  type readInvite,
+} from './protocol'
+import { compatible, conversion, Follower, Reader } from './player'
+import { Transfer } from './transfer'
+
+const now = () => performance.now()
+const ignore = () => {}
+export type Person = { name: string; assist: boolean }
+export type Line = { name?: string; host?: boolean; mine?: boolean; text: string; time: Date }
+type Callbacks = { chat: (line: Line) => void; redraw: () => void; end: (reason: string) => void }
+type Invite = NonNullable<ReturnType<typeof readInvite>>
+export type Options = { name: string; invite?: Invite; assist: boolean; turn?: TurnServerConfig }
+const skip = (task: Promise<void>) => void task.catch(ignore)
+
+export class Party {
+  readonly host: boolean
+  readonly room: Room
+  readonly people = new Map<string, Person>()
+  readonly clock = new Clock()
+  readonly follower: Follower
+  readonly started = now()
+  readonly session = token()
+  readonly key: string
+  me = ''
+  admin = ''
+  link = ''
+  transfer!: Transfer
+  private control: MessageAction<JsonValue>
+  private timeline: MessageAction<JsonValue>
+  private timers: number[] = []
+  private events = new AbortController()
+  private seen = new Set<string>()
+  private limits = new Map<string, number[]>()
+  private objectUrl = ''
+  private worker?: Worker
+  private init?: Piece
+  private media = ''
+  private gen = 0
+  private seq = 0
+  private last = 0
+  private go = 0
+  private preparing = 0
+  private ready = new Set<string>()
+  private lastIndex = 0
+  private lastSend = 0
+  private lastFill = 0
+  private lastPing = 0
+  private lastClock = 0
+  private lastWall = Date.now()
+  private readyAt = 0
+  private failedAt = 0
+  private reader?: Reader
+  private lastRequest = 0
+  private generationStart = 0
+  private lagSince = 0
+  private generationError = false
+  private closed = false
+  private joining = false
+  state?: Snapshot
+  received = 0
+  info?: Info
+  mode: Mode = 'idle'
+  loading = false
+  error = ''
+  network = ''
+  notice = ''
+  path = '—'
+  down = 0
+  up = 0
+  target = 0
+  private measure = { at: now(), up: 0, down: 0 }
+  private pingIds = new Set<number>()
+  constructor(
+    readonly video: HTMLVideoElement,
+    readonly opts: Options,
+    private ui: Callbacks,
+  ) {
+    this.host = !opts.invite
+    this.admin = opts.invite?.admin ?? ''
+    this.key = opts.invite?.key ?? token()
+    this.follower = new Follower(video)
+    this.room = joinRoom(
+      {
+        appId: 'io.github.0o120.watch-party.v1',
+        use: [roles(this.host ? { selfAsAdmin: true } : {})],
+        password: this.key,
+        identity: 'none',
+        maxUsers: 24,
+        maxReceiveBytes: 1024 * 1024,
+        turnConfig: opts.turn ? [opts.turn] : undefined,
+        relayConfig: {
+          urls: [
+            'wss://relay.snort.social',
+            'wss://relay.primal.net',
+            'wss://nos.lol',
+            'wss://relay.nostr.net',
+            'wss://nostr-01.yakihonne.com',
+          ],
+          warnOnRelayFailure: false,
+        },
+      },
+      opts.invite?.room ?? token(),
+    )
+    this.room.onError((e) => {
+      if (e.code === 'peer-connect-failed')
+        this.network = 'A direct connection failed. Try another network or add a TURN server.'
+      if (e.code === 'relay-failed')
+        this.network = 'Signaling unavailable. Check your connection and retry.'
+      if (e.code === 'decrypt-failed')
+        this.network = 'Could not unlock this room. Ask for a fresh invite.'
+      if (e.code === 'room-full') this.network = 'This room has reached its participant limit.'
+    })
+    this.timeline = this.room.makeAction<JsonValue>('wp1-state', { roles: 'admin' })
+    this.control = this.room.makeAction<JsonValue>('wp1-control')
+  }
+  async open() {
+    const self = await this.room.getSelf()
+    if (this.closed) return
+    this.me = self.userId
+    if (this.host) {
+      if (!self.isAdmin || !self.roomId.endsWith('~' + this.me))
+        throw new Error('Could not verify the room owner.')
+      this.admin = this.me
+      this.link =
+        location.origin + location.pathname + '#v=1&room=' + self.roomId + '&key=' + this.key
+    }
+    this.transfer = new Transfer(this.host, this.me, this.admin, this.room)
+    this.transfer.assist = this.opts.assist
+    this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist })
+    this.timeline.onReceive(
+      ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength < 4096,
+    )
+    this.timeline.onMessage((data, { userId, roles }) => {
+      if (
+        !this.host &&
+        userId === this.admin &&
+        roles.includes('admin') &&
+        validState(data) &&
+        newer(data, this.state)
+      )
+        this.accept(data)
+    })
+    this.control.onReceive(({ byteLength }) => byteLength <= 4096)
+    this.control.onMessage((data, { userId }) => this.handle(userId, data))
+    this.room.onUserJoin(({ userId }) => {
+      if (this.closed || userId === this.me) return
+      this.transfer.join(userId)
+      this.hello(userId)
+      if (this.host) {
+        this.send()
+        this.transfer.announce(userId)
+      } else if (userId === this.admin) {
+        this.clock.samples = []
+        this.ping()
+        this.ask()
+      } else this.transfer.advertise()
+    })
+    this.room.onUserLeave(({ userId }) => {
+      const person = this.people.get(userId)
+      if (person) this.event(person.name + ' left')
+      this.people.delete(userId)
+      this.transfer.leave(userId)
+      this.ready.delete(userId)
+      this.limits.delete(userId)
+      this.limits.delete('all' + userId)
+      this.limits.delete('ask' + userId)
+      if (userId === this.admin && !this.host) this.lost()
+      if (this.host) this.send()
+      this.ui.redraw()
+    })
+    const options = { signal: this.events.signal }
+    const v = this.video
+    v.addEventListener(
+      'error',
+      () => {
+        if (v.error && v.hasAttribute('src')) this.fail('Incompatible video. ' + conversion)
+      },
+      options,
+    )
+    if (this.host) {
+      v.addEventListener(
+        'playing',
+        () => {
+          if (this.mode === 'buffering' || this.mode === 'scheduled') {
+            this.mode = 'playing'
+            this.send()
+          }
+        },
+        options,
+      )
+      v.addEventListener(
+        'waiting',
+        () => {
+          if (this.mode === 'playing') {
+            this.mode = 'buffering'
+            this.send()
+          }
+        },
+        options,
+      )
+      v.addEventListener(
+        'pause',
+        () => {
+          if (this.mode === 'playing' || this.mode === 'buffering') {
+            this.mode = v.ended ? 'finished' : 'paused'
+            this.send()
+          }
+        },
+        options,
+      )
+      v.addEventListener(
+        'ended',
+        () => {
+          if (this.media) {
+            this.mode = 'finished'
+            this.send()
+          }
+        },
+        options,
+      )
+      v.addEventListener(
+        'play',
+        () => {
+          if (!this.media || this.mode === 'paused' || this.mode === 'preparing') v.pause()
+        },
+        options,
+      )
+    }
+    document.addEventListener('visibilitychange', () => this.refresh(), options)
+    window.addEventListener('online', () => this.refresh(), options)
+    this.timers.push(
+      window.setInterval(() => this.tick(), 65),
+      window.setInterval(() => this.metrics(), 1000),
+    )
+    this.ui.redraw()
+  }
+  private event(text: string) {
+    this.ui.chat({ text, time: new Date() })
+  }
+  private msg(data: JsonValue, target?: string) {
+    if (!this.closed) skip(this.control.send(data, { target }))
+  }
+  private hello(target?: string) {
+    this.msg({ type: 'hello', name: this.opts.name, assist: this.opts.assist }, target)
+  }
+  assist(value: boolean) {
+    this.opts.assist = value
+    this.transfer.setAssist(value)
+    this.people.get(this.me)!.assist = value
+    this.hello()
+  }
+  private limited(id: string, max: number, period: number) {
+    const entries = (this.limits.get(id) ?? []).filter((t) => t > now() - period)
+    if (entries.length >= max) return true
+    entries.push(now())
+    this.limits.set(id, entries)
+    return false
+  }
+  private handle(user: string, data: unknown) {
+    if (!record(data) || this.closed || this.limited('all' + user, 60, 3000)) return
+    if (
+      data.type === 'hello' &&
+      typeof data.name === 'string' &&
+      data.name.length <= 48 &&
+      clean(data.name) &&
+      typeof data.assist === 'boolean'
+    ) {
+      const name = clean(data.name),
+        known = this.people.get(user)
+      if (known && known.name !== name) return
+      this.people.set(user, { name, assist: data.assist })
+      if (!known) {
+        this.event(name + ' joined')
+        this.hello(user)
+      }
+      if (this.host) {
+        this.send()
+        if (!known) this.transfer.announce(user)
+      }
+      this.ui.redraw()
+      return
+    }
+    const person = this.people.get(user)
+    if (
+      data.type === 'chat' &&
+      person &&
+      typeof data.id === 'string' &&
+      /^[0-9a-f]{32}$/.test(data.id) &&
+      typeof data.text === 'string' &&
+      data.text.length <= 600 &&
+      clean(data.text) &&
+      !this.limited(user, 6, 5000)
+    ) {
+      const id = user + data.id
+      if (this.seen.has(id)) return
+      this.seen.add(id)
+      if (this.seen.size > 400) this.seen.delete(this.seen.values().next().value!)
+      this.ui.chat({
+        name: person.name,
+        host: user === this.admin,
+        text: clean(data.text),
+        time: new Date(),
+      })
+    }
+    if (this.host) {
+      if (data.type === 'ping' && num(data.a)) {
+        const b = now()
+        this.msg({ type: 'pong', a: data.a, b, c: now() }, user)
+      }
+      if (data.type === 'ask' && !this.limited('ask' + user, 2, 1500)) {
+        this.send()
+        this.transfer.announce(user)
+        this.hello(user)
+      }
+      if (data.type === 'ready' && data.gen === this.gen && data.media === this.media)
+        this.ready.add(user)
+    } else if (
+      user === this.admin &&
+      data.type === 'pong' &&
+      num(data.a) &&
+      num(data.b) &&
+      num(data.c) &&
+      this.pingIds.delete(data.a)
+    ) {
+      this.clock.add(data.a, data.b, data.c, now())
+    }
+  }
+  chat(text: string) {
+    const body = clean(text).slice(0, 600)
+    if (!body || this.closed) return false
+    if (this.limited(this.me, 6, 5000)) {
+      this.event('Please wait a few seconds between messages.')
+      return false
+    }
+    this.msg({ type: 'chat', id: token(), text: body })
+    this.ui.chat({
+      name: this.opts.name,
+      host: this.host,
+      mine: true,
+      text: body,
+      time: new Date(),
+    })
+    return true
+  }
+  private ping() {
+    this.lastPing = now()
+    this.pingIds.add(this.lastPing)
+    if (this.pingIds.size > 12) this.pingIds.delete(this.pingIds.values().next().value!)
+    this.msg({ type: 'ping', a: this.lastPing }, this.admin)
+  }
+  private ask() {
+    this.lastRequest = now()
+    this.msg({ type: 'ask' }, this.admin)
+  }
+  refresh() {
+    if (this.host) {
+      this.send()
+      return
+    }
+    this.clock.samples = []
+    this.ping()
+    this.ask()
+    this.follow(true)
+  }
+  private lost() {
+    if (this.failedAt) return
+    this.failedAt = now()
+    this.video.pause()
+    this.transfer.clear()
+    this.reader?.close()
+    this.reader = undefined
+    this.clock.samples = []
+    this.event('Host disconnected. Trying to reconnect…')
+  }
+  get offline() {
+    return this.failedAt ? Math.max(0, Math.ceil((GRACE - now() + this.failedAt) / 1000)) : 0
+  }
+  get timedOut() {
+    return !this.host && !this.received && now() - this.started > 17000
+  }
+  get active() {
+    return !!this.media
+  }
+  private accept(s: Snapshot) {
+    if (s.mode === 'ended') {
+      this.ui.end('The host ended the room.')
+      return
+    }
+    const changed = s.gen !== this.state?.gen || this.failedAt > 0
+    const paused = s.mode === 'paused' && this.state?.mode !== 'paused'
+    if (this.failedAt) this.event('Host reconnected')
+    this.failedAt = 0
+    this.state = s
+    this.received = now()
+    this.network = ''
+    this.mode = s.mode
+    this.media = s.media
+    this.gen = s.gen
+    if (changed) {
+      this.reader?.close()
+      this.reader = undefined
+      this.transfer.clear()
+      this.follower.drift = null
+      this.readyAt = 0
+      this.error = ''
+      this.generationError = false
+      this.info = s.info ?? undefined
+      this.generationStart = now()
+      if (s.info) {
+        try {
+          this.reader = new Reader(this.video, s.info, (m) => this.fail(m))
+        } catch (e) {
+          this.fail(e instanceof Error ? e.message : conversion)
+        }
+      }
+    }
+    this.follow(paused)
+  }
+  private follow(force = false) {
+    const s = this.state
+    if (this.host || !s || this.failedAt || !s.info || !this.reader || this.generationError) return
+    const hostNow = this.clock.samples.length
+      ? now() + this.clock.best.delta
+      : s.at + now() - this.received
+    const t = (this.target = project(s, hostNow))
+    this.transfer.state(s, t, now() - this.received)
+    this.transfer.pump()
+    void this.reader.feed(
+      t,
+      this.transfer.metas,
+      (m) => this.transfer.read(m),
+      (m) => this.transfer.appended(m),
+    )
+    const playing = s.mode === 'playing' || (s.mode === 'scheduled' && hostNow >= s.go)
+    this.follower.align(t, playing, s.rate, force)
+    const buffer = bufferAt(this.video, t)
+    if (
+      s.mode === 'preparing' &&
+      now() - this.readyAt > 400 &&
+      buffer >= Math.min(4, s.info.duration - t - 0.1)
+    ) {
+      this.readyAt = now()
+      this.msg({ type: 'ready', gen: s.gen, media: s.media }, this.admin)
+    }
+    if (buffer < 0.05 && now() - this.lastRequest > 2000) this.ask()
+    if (buffer < 0.05 && !this.lagSince) this.lagSince = now()
+    if (buffer >= 0.05 || s.mode === 'finished') this.lagSince = 0
+    if (this.lagSince && now() - Math.max(this.lagSince, this.generationStart) > 18000)
+      this.fail('No playable data arrived. Rejoin or ask the host to try a lower bitrate.')
+  }
+  sync() {
+    this.follow(true)
+    this.ask()
+  }
+  private send() {
+    if (!this.host || !this.transfer || this.closed) return
+    const t = (this.target = this.media ? this.video.currentTime : 0)
+    const first =
+      [...this.transfer.metas.values()].find((m) => m.n && m.end > t - 8)?.n ?? this.last
+    const seeds = [...this.people]
+      .filter(([u, p]) => u !== this.me && p.assist)
+      .map(([u]) => u)
+      .sort()
+    const s: Snapshot = {
+      v: 1,
+      session: this.session,
+      media: this.media,
+      seq: ++this.seq,
+      gen: this.gen,
+      mode: this.mode,
+      t,
+      at: now(),
+      go: this.go,
+      rate: this.video.playbackRate,
+      info: this.media ? this.info! : null,
+      seeds,
+      first,
+      last: this.last,
+    }
+    this.state = s
+    this.lastSend = now()
+    this.transfer.state(s, t, 0)
+    skip(this.timeline.send(s))
+  }
+  select(file: File) {
+    if (!this.host || this.closed) return
+    this.stop()
+    this.loading = true
+    this.error = ''
+    this.objectUrl = URL.createObjectURL(file)
+    this.video.src = this.objectUrl
+    const w = (this.worker = new Worker(new URL('./pack.worker.ts', import.meta.url), {
+      type: 'module',
+    }))
+    w.onerror = () => {
+      if (this.worker === w) this.fail('Unable to package this video. ' + conversion)
+    }
+    w.onmessage = ({
+      data,
+    }: {
+      data: { error?: string; info?: Info; p?: Piece; generation?: number; idle?: number }
+    }) => {
+      if (w !== this.worker) return
+      if (data.error) {
+        this.fail(data.error + ' ' + conversion)
+        return
+      }
+      if (data.info && data.p) {
+        try {
+          compatible(data.info)
+        } catch (e) {
+          this.fail(e instanceof Error ? e.message : conversion)
+          return
+        }
+        this.info = data.info
+        const current = data.info
+        // A positive MSE probe only says the container and codecs are accepted.
+        // Ask the device about this particular resolution and decode rate too.
+        if (navigator.mediaCapabilities?.decodingInfo && current.fps > 0) {
+          void navigator.mediaCapabilities
+            .decodingInfo({
+              type: 'media-source',
+              video: {
+                contentType: current.mime.replace(/, [^"]+/, ''),
+                width: current.width,
+                height: current.height,
+                framerate: current.fps,
+                bitrate: Math.ceil(current.mbps * 1e6),
+              },
+            })
+            .then((result) => {
+              if (this.info === current && (!result.supported || !result.smooth))
+                this.notice =
+                  'This device may struggle to decode this video. Consider a lower resolution.'
+            })
+            .catch(ignore)
+        }
+        this.init = data.p
+        this.loading = false
+        this.ui.redraw()
+      } else if (data.generation === this.gen && data.p && this.media) {
+        const m = data.p.meta
+        this.last = m.n
+        this.send()
+        if (!this.transfer.add(data.p) && m.end > this.target)
+          this.fail('This video exceeds the active buffer limit. ' + conversion)
+        else if (m.end < this.target + 15) this.fill()
+      }
+    }
+    w.postMessage({ file })
+    this.ui.redraw()
+  }
+  private fill() {
+    if (!this.worker || !this.media || this.transfer.size > MAX_CACHE - MAX_FRAGMENT) return
+    const last = this.transfer.metas.get(this.last)
+    if (
+      this.last &&
+      last &&
+      this.info &&
+      (last.end >= this.info.duration || last.end >= this.video.currentTime + 15)
+    )
+      return
+    this.lastFill = now()
+    this.worker.postMessage({
+      t: this.video.currentTime,
+      generation: this.gen,
+      lead: this.info && this.info.mbps > 22 ? 10 : 15,
+    })
+  }
+  private reset(playing: boolean) {
+    this.gen++
+    this.transfer.clear()
+    this.last = 0
+    this.go = 0
+    this.preparing = now()
+    this.ready.clear()
+    this.mode = playing ? 'preparing' : 'paused'
+    this.send()
+    this.transfer.add(this.init!)
+    this.fill()
+  }
+  toggle() {
+    if (!this.host || !this.info || !this.init) return
+    if (['playing', 'scheduled', 'preparing', 'buffering'].includes(this.mode)) {
+      this.mode = 'paused'
+      this.video.pause()
+      // The last painted playback frame can lead currentTime by a frame.
+      // Use the same accurate presentation-time seek as the other players.
+      const position = this.video.currentTime
+      if (!this.video.seeking && this.video.readyState >= 2) this.video.currentTime = position
+      this.go = 0
+      this.send()
+    } else if (!this.media || this.mode === 'finished') {
+      if (this.mode === 'finished') this.video.currentTime = 0
+      this.media = token()
+      this.reset(true)
+    } else {
+      this.mode = 'preparing'
+      this.preparing = now()
+      this.ready.clear()
+      this.send()
+    }
+  }
+  seek(t: number) {
+    if (!this.host || !this.info || !Number.isFinite(t)) return
+    const playing = ['playing', 'buffering', 'scheduled', 'preparing'].includes(this.mode)
+    this.video.pause()
+    this.video.currentTime = Math.max(0, Math.min(t, this.info.duration - 0.04))
+    if (this.media) this.reset(playing)
+  }
+  private broadcast() {
+    const time = now()
+    if (time - this.lastSend >= 960) this.send()
+    if (!this.media) return
+    this.target = this.video.currentTime
+    if (this.state) this.transfer.state(this.state, this.target, 0)
+    if (time - this.lastFill > 420) this.fill()
+    this.transfer.pump()
+    if (this.mode !== 'paused' && time - this.lastIndex >= 5000) {
+      this.lastIndex = time
+      this.transfer.announce()
+    }
+    if (this.mode === 'preparing') {
+      const waited = time - this.preparing
+      if (
+        this.last &&
+        !this.video.seeking &&
+        ((this.ready.size >= this.people.size - 1 && waited > 180) || waited > 4200)
+      ) {
+        this.go = time + (this.people.size > 1 ? 480 : 120)
+        this.mode = 'scheduled'
+        this.send()
+      } else if (waited > 15000) this.fail('Video preparation timed out. ' + conversion)
+    }
+    if (this.mode === 'scheduled' && time >= this.go && !this.joining) {
+      this.joining = true
+      this.video
+        .play()
+        .catch(() => {
+          if (this.mode === 'scheduled') {
+            this.mode = 'paused'
+            this.send()
+            this.notice = 'Press Play to allow playback.'
+          }
+        })
+        .finally(() => {
+          this.joining = false
+        })
+    }
+  }
+  private tick() {
+    if (this.closed) return
+    const time = now()
+    if (this.host) {
+      this.broadcast()
+      return
+    }
+    if (this.received && time - this.received > STALE) this.lost()
+    if (this.failedAt && time - this.failedAt > GRACE) {
+      this.ui.end('The host disconnected. Ask for a new invite.')
+      return
+    }
+    if (Math.abs(Date.now() - this.lastWall - (time - this.lastClock)) > 1500 && this.lastClock)
+      this.refresh()
+    this.lastClock = time
+    this.lastWall = Date.now()
+    if (time - this.lastPing > (this.clock.samples.length < 5 ? 350 : 4000)) this.ping()
+    if (
+      (!this.received || this.failedAt) &&
+      time - this.lastRequest > Math.min(5000, 1000 + (time - this.started) / 5)
+    )
+      this.ask()
+    this.follow()
+  }
+  private metrics() {
+    const x = this.transfer,
+      sample = this.measure
+    const factor = 0.008 / Math.max(1, now() - sample.at)
+    this.up = (x.upload - sample.up) * factor
+    this.down = (x.raw - sample.down) * factor
+    this.measure = { at: now(), up: x.upload, down: x.raw }
+    const offline =
+      'Signaling is offline. Check your internet connection or retry on a different network.'
+    if (
+      now() - this.started > 8500 &&
+      !Object.values(getRelaySockets()).some((socket) => socket.readyState === 1)
+    )
+      this.network = offline
+    else if (this.network === offline) this.network = ''
+    const peers = Object.values(this.room.getPeers())
+    if (!peers.length) this.path = '—'
+    else if (peers[0].connection)
+      void peers[0].connection
+        .getStats()
+        .then((stats) => {
+          stats.forEach((r) => {
+            if (r.type === 'transport' && r.selectedCandidatePairId) {
+              const pair = stats.get(r.selectedCandidatePairId)
+              if (pair)
+                this.path = [
+                  stats.get(pair.localCandidateId),
+                  stats.get(pair.remoteCandidateId),
+                ].some((c) => c?.candidateType === 'relay')
+                  ? 'TURN'
+                  : 'Direct'
+            }
+          })
+        })
+        .catch(ignore)
+    this.ui.redraw()
+  }
+  private fail(why: string) {
+    if (this.closed) return
+    if (this.host) this.stop()
+    else {
+      this.generationError = true
+      this.reader?.close()
+      this.reader = undefined
+      this.transfer.clear()
+    }
+    this.error = why
+    this.ui.redraw()
+  }
+  stop() {
+    this.media = ''
+    this.mode = 'idle'
+    this.gen++
+    this.last = 0
+    this.go = 0
+    this.loading = false
+    this.info = undefined
+    this.init = undefined
+    this.error = ''
+    this.notice = ''
+    this.worker?.terminate()
+    this.worker = undefined
+    this.video.pause()
+    this.video.removeAttribute('src')
+    this.video.load()
+    if (this.objectUrl) URL.revokeObjectURL(this.objectUrl)
+    this.objectUrl = ''
+    this.transfer.clear()
+    this.send()
+    this.ui.redraw()
+  }
+  close() {
+    if (this.closed) return
+    if (this.host && this.me) {
+      this.stop()
+      this.mode = 'ended'
+      this.send()
+    }
+    this.closed = true
+    this.events.abort()
+    this.timers.forEach(clearInterval)
+    this.reader?.close()
+    this.transfer?.clear()
+    this.people.clear()
+    this.seen.clear()
+    this.limits.clear()
+    window.setTimeout(() => skip(this.room.leave()), this.host ? 180 : 0)
+  }
+}

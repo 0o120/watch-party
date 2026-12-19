@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta name="theme-color" content="#111114" />
+    <meta name="referrer" content="no-referrer" />
+    <meta
+      name="description"
+      content="Create a private room to watch a local video together in sync, with live chat."
+    />
+    <link rel="icon" href="./src/mark.svg" type="image/svg+xml" />
+    <title>Watch Party</title>
+  </head>
+  <body>
+    <header>
+      <div class="brand"><img src="./src/mark.svg" alt="" width="36" height="36" />Watch Party</div>
+      <div class="row" id="lobbyTools">
+        <button class="quiet" id="help"><i data-lucide="circle-help"></i>How it works</button>
+        <button
+          class="icon"
+          id="settings"
+          aria-label="Connection settings"
+          title="Connection settings"
+        >
+          <i data-lucide="settings-2"></i>
+        </button>
+      </div>
+      <div class="row" id="roomTools" hidden>
+        <button class="primary" id="copy" hidden>
+          <i data-lucide="link-2"></i><span>Copy invite</span>
+        </button>
+        <button id="leave"><i data-lucide="log-out"></i><span>Leave</span></button>
+      </div>
+    </header>
+    <main id="lobby">
+      <div class="welcome">
+        <section class="card">
+          <img class="art" src="./src/cinema.webp" alt="" fetchpriority="high" />
+          <form id="entry">
+            <h1 id="title">Watch together</h1>
+            <p id="entryMessage" role="status" hidden></p>
+            <div id="linkField" hidden>
+              <label for="link">Invite link</label>
+              <div class="field">
+                <i data-lucide="link-2"></i
+                ><input
+                  type="url"
+                  id="link"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="Paste your invite link"
+                />
+              </div>
+            </div>
+            <label for="name">Display name</label>
+            <div class="field">
+              <i data-lucide="user-round"></i
+              ><input
+                id="name"
+                required
+                autocomplete="off"
+                maxlength="32"
+                placeholder="Enter your name"
+              />
+            </div>
+            <div id="disclosure" hidden>
+              <label class="check"
+                ><input type="checkbox" id="assist" checked />Help share video with other
+                viewers</label
+              >
+              <p>
+                Uses upload bandwidth. Turn off on metered networks. People in this room may see
+                your network address.
+              </p>
+            </div>
+            <button type="submit" class="primary" id="start">
+              <i data-lucide="play"></i><span>Create room</span>
+            </button>
+            <button type="button" id="join">
+              <i data-lucide="link-2"></i><span>Join with link</span>
+            </button>
+            <button type="button" id="back" class="quiet" hidden>
+              <i data-lucide="arrow-left"></i>Back
+            </button>
+          </form>
+        </section>
+        <p class="privacy">
+          <i data-lucide="lock-keyhole"></i>Anyone with your invite link can join.
+        </p>
+      </div>
+    </main>
+    <main id="room" hidden>
+      <section class="screen">
+        <div class="stage" id="stage">
+          <div class="picture">
+            <video
+              id="film"
+              playsinline
+              disablepictureinpicture
+              disableremoteplayback
+              preload="auto"
+            ></video>
+            <input id="file" type="file" accept="video/mp4,.mp4,.m4v" hidden />
+            <button class="drop" id="choose" hidden>
+              <span class="orb"><i data-lucide="file-video"></i></span>
+              <strong>Choose a video</strong>
+              <span>Drop an MP4 here or <b>browse files</b></span>
+              <small>Only you see the preview until you press Play.</small>
+            </button>
+            <div id="waiting" class="center" role="status" hidden>
+              <i data-lucide="popcorn"></i><strong id="waitText"></strong
+              ><button id="retry" hidden>Retry connection</button>
+            </div>
+            <button id="allow" class="primary" hidden><i data-lucide="play"></i>Tap to play</button>
+            <button id="bigPlay" class="icon" aria-label="Start playback" hidden>
+              <i data-lucide="play"></i>
+            </button>
+            <span id="status" role="status" hidden></span>
+          </div>
+          <div id="controls" hidden>
+            <input type="range" id="scrub" aria-label="Seek" min="0" max="1" value="0" step=".01" />
+            <progress id="progress" aria-label="Playback progress" max="1" value="0"></progress>
+            <div class="row">
+              <div class="row" id="transport">
+                <button id="play" class="icon" title="Play" aria-label="Play">
+                  <i data-lucide="play"></i><i data-lucide="pause"></i>
+                </button>
+                <button id="restart" class="icon" title="Restart" aria-label="Restart">
+                  <i data-lucide="skip-back"></i>
+                </button>
+                <button
+                  id="rewind"
+                  class="icon"
+                  title="Back 10 seconds"
+                  aria-label="Back 10 seconds"
+                >
+                  <i data-lucide="rotate-ccw"></i>
+                </button>
+                <button
+                  id="forward"
+                  class="icon"
+                  title="Forward 10 seconds"
+                  aria-label="Forward 10 seconds"
+                >
+                  <i data-lucide="rotate-cw"></i>
+                </button>
+              </div>
+              <span id="time">0:00 / 0:00</span>
+              <span class="spacer"></span>
+              <button id="sync" class="quiet" title="Rejoin live position">
+                <i data-lucide="radio"></i>Sync
+              </button>
+              <button id="sound" class="icon" title="Mute" aria-label="Mute">
+                <i data-lucide="volume-2"></i><i data-lucide="volume-x"></i>
+              </button>
+              <input
+                type="range"
+                id="volume"
+                aria-label="Volume"
+                min="0"
+                max="1"
+                value="1"
+                step=".01"
+              />
+              <button id="full" class="icon" aria-label="Fullscreen" title="Fullscreen">
+                <i data-lucide="maximize"></i>
+              </button>
+            </div>
+          </div>
+        </div>
+        <div class="under">
+          <div id="summary" class="row">
+            <div id="identity" class="row">
+              <i data-lucide="clapperboard"></i><span id="owner"></span
+              ><small class="badge">Host</small>
+            </div>
+            <div id="editor" class="row" hidden>
+              <button id="change"><i data-lucide="folder-open"></i>Change video</button>
+              <button id="stop"><i data-lucide="square"></i><span>Stop broadcast</span></button>
+            </div>
+          </div>
+          <div id="spec" hidden></div>
+          <div role="alert" id="warning" hidden></div>
+          <details id="details">
+            <summary>
+              <i data-lucide="activity"></i>Connection details<i data-lucide="chevron-down"></i>
+            </summary>
+            <div id="method"></div>
+            <dl id="metrics"></dl>
+            <label class="check" id="inRoomAssist"
+              ><input type="checkbox" id="forwarding" checked />Help upload video to other
+              viewers</label
+            >
+          </details>
+        </div>
+      </section>
+      <aside id="side">
+        <details id="roster" open>
+          <summary>
+            <i data-lucide="users"></i>In the room <span id="count"></span
+            ><i data-lucide="chevron-down"></i>
+          </summary>
+          <ul id="people"></ul>
+        </details>
+        <section id="conversation">
+          <button class="quiet" id="chatTitle" aria-expanded="true" aria-controls="chatBody">
+            <i data-lucide="message-circle"></i>Chat<span id="unread" hidden></span
+            ><i data-lucide="chevron-down"></i>
+          </button>
+          <div id="chatBody">
+            <div
+              id="messages"
+              role="log"
+              aria-label="Chat messages"
+              aria-live="polite"
+              tabindex="0"
+            ></div>
+            <div id="empty"><i data-lucide="messages-square"></i>Say hello to the room</div>
+            <button id="latest" hidden>New messages ↓</button>
+            <form id="compose">
+              <input
+                id="message"
+                aria-label="Message"
+                type="text"
+                maxlength="600"
+                placeholder="Send a message…"
+                autocomplete="off"
+              />
+              <button id="emoji" type="button" class="icon" aria-label="Choose emoji">
+                <i data-lucide="smile"></i>
+              </button>
+              <button class="icon primary" id="send" aria-label="Send message">
+                <i data-lucide="send-horizontal"></i>
+              </button>
+              <div id="picker" hidden></div>
+            </form>
+          </div>
+        </section>
+      </aside>
+    </main>
+    <dialog id="dialog" aria-labelledby="heading">
+      <form method="dialog">
+        <button class="icon close" aria-label="Close"><i data-lucide="x"></i></button>
+      </form>
+      <h2 id="heading"></h2>
+      <section id="about" hidden>
+        <h3>Host a movie night</h3>
+        <p>
+          Enter a name, create a room and send friends the invite. Choose a local MP4 with H.264
+          video and AAC audio. Press Play to share it. Keep this tab open.
+        </p>
+        <h3>Join from a link</h3>
+        <p>
+          Open the invite, enter your name and join. The host controls playback. Your volume is
+          yours. Viewers can help upload video to each other.
+        </p>
+        <h3>Share with people you trust</h3>
+        <p>
+          Anyone with the invite can join and save received video. Peers may see each other’s
+          network addresses. Chat stays in memory until you leave. Public relays handle discovery.
+          Some networks need a TURN server.
+        </p>
+      </section>
+      <section id="manual" hidden>
+        <p>Copy this link and share it privately.</p>
+        <input id="manualLink" aria-label="Invite link" readonly />
+      </section>
+      <section id="connection" hidden>
+        <p>
+          Most rooms connect automatically. If your network blocks direct connections, use temporary
+          TURN credentials from your own provider. These stay in memory on this page.
+        </p>
+        <form id="turnForm" autocomplete="off">
+          <label for="turn">TURN server</label
+          ><input id="turn" placeholder="turns:relay.example.org:5349" />
+          <label for="turnName">Username</label
+          ><input id="turnName" maxlength="256" autocomplete="username" />
+          <label for="turnPass">Credential</label
+          ><input id="turnPass" type="password" maxlength="512" autocomplete="new-password" />
+          <button class="primary">Save settings</button>
+        </form>
+      </section>
+      <section id="confirm" hidden>
+        <p>This disconnects everyone and clears the chat.</p>
+        <button id="end" class="primary">End room</button>
+      </section>
+    </dialog>
+    <script type="module" src="./src/main.ts"></script>
+  </body>
+</html>

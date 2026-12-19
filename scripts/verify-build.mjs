@@ -1,0 +1,40 @@
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+
+const libraries = [
+  '@fontsource-variable/manrope',
+  'lucide',
+  'mp4box',
+  'trystero',
+  '@trystero-p2p/core',
+  '@trystero-p2p/nostr',
+  '@noble/secp256k1',
+]
+const notices = libraries
+  .map((name) => name + '\n\n' + readFileSync('node_modules/' + name + '/LICENSE', 'utf8'))
+  .join('\n\n')
+writeFileSync('dist/third-party.txt', notices)
+const html = readFileSync('dist/index.html', 'utf8')
+for (const [, url] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
+  if (!url.startsWith('/watch-party/assets/')) throw new Error('Asset outside project base')
+}
+const assets = readdirSync('dist/assets')
+for (const ext of ['.js', '.css', '.svg', '.woff2', '.webp']) {
+  if (!assets.some((name) => name.endsWith(ext))) throw new Error('Missing ' + ext)
+}
+if (!assets.some((name) => name.startsWith('pack.worker-'))) throw new Error('Missing worker')
+for (const file of readdirSync('dist', { recursive: true })) {
+  const name = file.replaceAll('\\', '/')
+  if (
+    !['index.html', 'third-party.txt', 'assets'].includes(name) &&
+    !/^assets\/[\w.-]+\.(js|css|svg|woff2|webp)$/.test(name)
+  )
+    throw new Error('Unexpected output file')
+  if (
+    name.endsWith('.js') &&
+    /WATCH_PARTY_SYNC_TEST|routeWebSocket|tests\/probe|localhost:5173|#v=1&room=[0-9a-f]{32}/.test(
+      readFileSync('dist/' + file, 'utf8'),
+    )
+  )
+    throw new Error('Test or private data in build')
+}
+console.log('Verified static project assets and third-party notices.')

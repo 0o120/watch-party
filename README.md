@@ -1,0 +1,68 @@
+# Watch Party
+
+[Open Watch Party](https://0o120.github.io/watch-party/)
+
+**Host** — Enter a name and choose **Create room**. Use **Copy invite** to share the link privately. Drop a local MP4 on the player. Only you can see the preview. Press **Play** to start broadcasting. Keep the tab open. **Stop broadcast** keeps chat open. **End room** disconnects everyone.
+
+**Join** — Open the invite, enter your name and choose **Join & watch**. Use **Tap to play** if prompted. You control your own sound and fullscreen. **Sync** returns you to the host's position. Viewers help upload verified video by default. Disable this before joining or under **Connection details** on metered networks.
+
+The host can use Space to play or pause and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
+
+## Compatibility and privacy
+
+Start with ordinary MP4 containing H.264/AVC and optional AAC-LC audio. The app checks the actual codecs and Media Source support. Some other MP4 codecs can work on supported devices. Fragmented input, encrypted media, complex edits, keyframes more than 30 seconds apart and fragments larger than 32 MiB require conversion. To make a compatible copy locally with FFmpeg, run
+
+```sh
+ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0? -c:v libx264 -pix_fmt yuv420p -force_key_frames "expr:gte(t,n_forced*2)" -c:a aac -profile:a aac_low -movflags +faststart output.mp4
+```
+
+Anyone with the invite can join and save delivered bytes. Participants may see one another's network addresses. Never publish an invite. The fragment contains a random room identifier, the host's public identity binding and a separate invitation secret. Closing or refreshing the host tab retires the room. Trystero's ephemeral identity warning is intentional. No host keys, chat transcripts or movies are persisted by the app.
+
+GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero) uses public Nostr relays for encrypted discovery, STUN for connection establishment and WebRTC for room traffic. Relays can see network and discovery metadata. Public relays and direct peer connections can fail. Try another network or supply your own temporary TURN server address, username and credential in **Connection settings** before creating or joining. These settings stay in page memory. TURN can relay encrypted traffic. No relay credentials are shipped.
+
+## How playback works
+
+- The host's native video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate metadata and index keyframes, even with a trailing movie index. It reads selected sample ranges, keeps edit lists and remuxes original audio and video into timestamped fragments. Viewers serialize Media Source appends and evictions.
+- The host announces only a rolling window, targeting 15 seconds ahead and 8 behind, with keyframe alignment, an 80 MiB encoded cache cap per participant and a shorter lead at high bitrates. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
+- Viewers check SHA-256 for every 64 KiB block, reserve different blocks for different viewers, exchange availability and fall back to the host when necessary. **Connection details** shows verified payload origins, retries, recent sends and peer blocks appended. Actual host savings depend on connectivity and peer speed.
+- Four timestamps per clock sample estimate offset. The host waits up to 4.2 seconds for viewers to report roughly four seconds buffered, then announces a common start. Viewers gently adjust rate for moderate drift and seek for large offsets. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
+
+## Development and verification
+
+Use Node 24, npm, a current desktop Chrome installation, and FFmpeg with libx264 and drawtext for fixture generation.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [the development server](http://localhost:5173/watch-party/). To run the checks from a clean checkout, stop the development server and run
+
+```sh
+npm run check
+npm run lint
+npm test
+npm run fixture
+npm run fixture -- silent
+npm run fixture -- long
+npm run fixture -- uhd
+npm run build
+npm run e2e
+```
+
+The generated clips stay under `.tmp/`. The 1080p and 4K cases skip when their optional files are absent. The local suite uses a supplied sync clip if present. Browser tests use separate Playwright contexts, a test-only Nostr adapter and actual WebRTC, video decoding and audio analysis. Fault injection uses a development-only entry point. Set `BROWSER_CHANNEL=msedge` to use installed Edge. For the deployed smoke test with public signaling and only generated media, run in PowerShell
+
+```powershell
+$env:LIVE_URL = 'https://0o120.github.io/watch-party/'
+npm run e2e -- --grep "published path"
+Remove-Item Env:LIVE_URL
+```
+
+Push to `master` or manually run **Publish Watch Party** to build from the lockfile and publish only `dist/` via GitHub Pages Actions. The site base is `/watch-party/`. Runtime licenses ship in `third-party.txt`.
+
+## Two-network checklist
+
+1. Put the host on Wi-Fi and a viewer on cellular. Open the invite, chat, and verify **From host** stays at zero through preview.
+2. Play the counter clip with sound. Seek to 1m20s, add a second viewer and pause. Compare the visible frame numbers and the audio cues after resume.
+3. Seek back to 0m12s. Watch for a minute and check drift, buffer, **From viewers**, **Forwarded** and **Peer bytes appended** on both viewers. Close one viewer during a transfer and check that playback continues.
+4. With the long fixture, pause until media uploads settle. Seek near the end and join late. Check the current buffer and sent range. Test forwarding off, file replacement, stopping, reconnecting and ending the room. Record device, browser, ICE path and stalls without saving the link.
