@@ -2,10 +2,28 @@ import { adjust, bufferAt, type Info, type Meta } from './protocol'
 
 export const conversion =
   'Convert locally to MP4 with H.264 video, two-second keyframes and AAC-LC audio.'
-export function compatible(info: Info) {
-  const ms =
+function mediaSource() {
+  return (
     window.MediaSource ??
     (window as unknown as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource
+  )
+}
+export function supportedAudio() {
+  const ms = mediaSource()
+  const params = {
+    aac: 'mp4a.40.2',
+    opus: 'opus',
+    mp3: 'mp4a.6B',
+    flac: 'flac',
+    ac3: 'ac-3',
+    eac3: 'ec-3',
+  }
+  return Object.entries(params)
+    .filter(([, codec]) => ms?.isTypeSupported('audio/mp4; codecs="' + codec + '"'))
+    .map(([name]) => name)
+}
+export function compatible(info: Info) {
+  const ms = mediaSource()
   if (!ms || !ms.isTypeSupported(info.mime))
     throw new Error(
       'This browser cannot stream these codecs. Try a current Chrome, Edge or Safari browser. ' +

@@ -104,11 +104,16 @@
               disableremoteplayback
               preload="auto"
             ></video>
-            <input id="file" type="file" accept="video/mp4,.mp4,.m4v" hidden />
+            <input
+              id="file"
+              type="file"
+              accept="video/mp4,video/x-matroska,video/matroska,.mp4,.m4v,.mkv"
+              hidden
+            />
             <button class="drop" id="choose" hidden>
               <span class="orb"><i data-lucide="file-video"></i></span>
               <strong>Choose a video</strong>
-              <span>Drop an MP4 here or <b>browse files</b></span>
+              <span>Drop an MP4 or MKV here or <b>browse files</b></span>
               <small>Only you see the preview until you press Play.</small>
             </button>
             <div id="waiting" class="center" role="status" hidden>
@@ -250,8 +255,8 @@
       <section id="about" hidden>
         <h3>Host a movie night</h3>
         <p>
-          Enter a name, create a room and send friends the invite. Choose a local MP4 with H.264
-          video and AAC audio. Press Play to share it. Keep this tab open.
+          Enter a name, create a room and send friends the invite. Choose a local MP4 or MKV. H.264
+          video and AAC audio work best. Press Play to share it. Keep this tab open.
         </p>
         <h3>Join from a link</h3>
         <p>

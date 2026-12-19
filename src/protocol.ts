@@ -111,7 +111,7 @@ export function validState(s: unknown): s is Snapshot {
     s.t <= i.duration + 0.2 &&
     typeof i.mime === 'string' &&
     i.mime.length < 120 &&
-    /^video\/mp4; codecs="[a-z0-9.]+(, [a-z0-9.]+)?"$/i.test(i.mime) &&
+    /^video\/mp4; codecs="[a-z0-9.]+(, [a-z0-9.-]+)?"$/i.test(i.mime) &&
     num(i.width, 16384) &&
     num(i.height, 16384) &&
     num(i.fps, 1000) &&

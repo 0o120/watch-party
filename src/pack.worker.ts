@@ -1,9 +1,11 @@
 import { createFile, DataStream, MP4BoxBuffer, type Movie, type Sample, type Track } from 'mp4box'
 import { BLOCK, digest, MAX_FRAGMENT, type Info, type Piece } from './protocol'
+import type { openMatroska } from './matroska'
 
 const file = createFile(false)
 let source: File
 let info: Info
+let mkv: Awaited<ReturnType<typeof openMatroska>> | undefined
 type Run = { samples: Sample[]; offset: number; scale: number }
 let video: Run, audio: Run | undefined
 type Cut = { v: number; a: number; time: number }
@@ -15,7 +17,10 @@ const fail = (message: string): never => {
   throw new Error(message)
 }
 const report = (error: unknown) =>
-  self.postMessage({ error: error instanceof Error ? error.message : 'Could not parse this file.' })
+  self.postMessage({
+    error: error instanceof Error ? error.message : 'Could not parse this file.',
+    audioOnly: error instanceof Error && error.cause === 'unsupported-audio',
+  })
 
 function run(track: Track): Run {
   const samples = file.getTrackSamplesInfo(track.id)
@@ -38,7 +43,21 @@ function run(track: Track): Run {
 }
 const pts = (r: Run, i: number) => r.samples[i].cts / r.scale + r.offset
 
-async function open(blob: File) {
+async function open(blob: File, audioCodecs: string[]) {
+  // Detect EBML by its signature. A file picker can supply a blank or incorrect MIME type.
+  const header = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
+  if (header.length === 4 && new DataView(header.buffer).getUint32(0) === 0x1a45dfa3) {
+    const { openMatroska } = await import('./matroska')
+    mkv = await openMatroska(blob, audioCodecs)
+    info = mkv.info
+    const first = await mkv.read(0, -1, 2, () => true)
+    if (!first) throw new Error('The MKV has no playable video.')
+    const p = await piece(0, 0, 0, first.init)
+    const preview = await piece(1, first.start, first.end, first.bytes)
+    self.postMessage({ info, p, preview }, { transfer: [p.bytes.buffer, preview.bytes.buffer] })
+    return
+  }
+  if (/\.mkv$/i.test(blob.name)) fail('Missing or invalid MKV header.')
   source = blob
   let parsed: Movie | undefined
   file.onReady = (m) => {
@@ -182,6 +201,15 @@ async function pump() {
     while (wanted) {
       const { t, generation, lead } = wanted
       wanted = undefined
+      if (mkv) {
+        const group = await mkv.read(t, generation, lead, () => gen === generation)
+        if (group && gen === generation) {
+          const p = await piece(group.n, group.start, group.end, group.bytes)
+          if (gen === generation)
+            self.postMessage({ p, generation }, { transfer: [p.bytes.buffer] })
+        }
+        continue
+      }
       let lo = 0,
         hi = cuts.length - 1
       while (hi - lo > 1) {
@@ -213,7 +241,7 @@ async function pump() {
 }
 self.onmessage = ({ data }) => {
   if (data.file) {
-    void open(data.file).catch(report)
+    void open(data.file, data.audioCodecs).catch(report)
     return
   }
   gen = data.generation

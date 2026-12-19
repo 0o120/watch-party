@@ -53,3 +53,36 @@ const result = spawnSync('ffmpeg', [...args, path], { stdio: 'inherit' })
 if (result.error) throw result.error
 if (result.status !== 0) process.exit(result.status ?? 1)
 console.log('Created', path, size, seconds + 's', rate)
+function makeMkv(name, options) {
+  const target = '.tmp/' + name + '.mkv'
+  const remux = spawnSync(
+    'ffmpeg',
+    ['-hide_banner', '-loglevel', 'error', '-y', '-i', path, ...options, target],
+    { stdio: 'inherit' },
+  )
+  if (remux.error) throw remux.error
+  if (remux.status !== 0) process.exit(remux.status ?? 1)
+  console.log('Created', target)
+}
+if (mode === 'sync' || mode === 'silent') makeMkv(mode, ['-c', 'copy'])
+if (mode === 'sync')
+  makeMkv('alternate', [
+    '-t',
+    '12',
+    '-map',
+    '0:v',
+    '-map',
+    '0:a',
+    '-map',
+    '0:a',
+    '-c:v',
+    'copy',
+    '-c:a:0',
+    'ac3',
+    '-c:a:1',
+    'copy',
+    '-disposition:a:0',
+    'default',
+    '-disposition:a:1',
+    '0',
+  ])

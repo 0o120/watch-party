@@ -27,7 +27,7 @@ import {
   type Snapshot,
   type readInvite,
 } from './protocol'
-import { compatible, conversion, Follower, Reader } from './player'
+import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
 import { Transfer } from './transfer'
 
 const now = () => performance.now()
@@ -77,6 +77,9 @@ export class Party {
   private readyAt = 0
   private failedAt = 0
   private reader?: Reader
+  private preview?: Piece
+  private pendingStart?: number
+  private loadingSince = 0
   private lastRequest = 0
   private generationStart = 0
   private lagSince = 0
@@ -408,6 +411,9 @@ export class Party {
   get active() {
     return !!this.media
   }
+  get position() {
+    return this.pendingStart ?? this.video.currentTime
+  }
   private accept(s: Snapshot) {
     if (s.mode === 'ended') {
       this.ui.end('The host ended the room.')
@@ -481,7 +487,7 @@ export class Party {
   }
   private send() {
     if (!this.host || !this.transfer || this.closed) return
-    const t = (this.target = this.media ? this.video.currentTime : 0)
+    const t = (this.target = this.media ? this.position : 0)
     const first =
       [...this.transfer.metas.values()].find((m) => m.n && m.end > t - 8)?.n ?? this.last
     const seeds = [...this.people]
@@ -513,9 +519,8 @@ export class Party {
     if (!this.host || this.closed) return
     this.stop()
     this.loading = true
+    this.loadingSince = now()
     this.error = ''
-    this.objectUrl = URL.createObjectURL(file)
-    this.video.src = this.objectUrl
     const w = (this.worker = new Worker(new URL('./pack.worker.ts', import.meta.url), {
       type: 'module',
     }))
@@ -525,11 +530,19 @@ export class Party {
     w.onmessage = ({
       data,
     }: {
-      data: { error?: string; info?: Info; p?: Piece; generation?: number; idle?: number }
+      data: {
+        error?: string
+        audioOnly?: boolean
+        info?: Info
+        p?: Piece
+        preview?: Piece
+        generation?: number
+        idle?: number
+      }
     }) => {
       if (w !== this.worker) return
       if (data.error) {
-        this.fail(data.error + ' ' + conversion)
+        this.fail(data.audioOnly ? data.error : data.error + ' ' + conversion)
         return
       }
       if (data.info && data.p) {
@@ -563,8 +576,17 @@ export class Party {
             .catch(ignore)
         }
         this.init = data.p
-        this.loading = false
+        if (data.preview) {
+          this.preview = data.preview
+          this.openLocal(0)
+        } else {
+          this.objectUrl = URL.createObjectURL(file)
+          this.video.src = this.objectUrl
+          this.loading = false
+        }
         this.ui.redraw()
+      } else if (data.generation === this.gen && data.p && !this.media && this.reader) {
+        this.preview = data.p
       } else if (data.generation === this.gen && data.p && this.media) {
         const m = data.p.meta
         this.last = m.n
@@ -574,8 +596,48 @@ export class Party {
         else if (m.end < this.target + 15) this.fill()
       }
     }
-    w.postMessage({ file })
+    w.postMessage({ file, audioCodecs: supportedAudio() })
     this.ui.redraw()
+  }
+  // MKV hosts use the same fragmented stream as guests, even when the
+  // browser cannot open a Matroska URL. Preview never enters Transfer.
+  private openLocal(t: number) {
+    this.reader?.close()
+    this.pendingStart = t
+    this.loadingSince = now()
+    this.reader = new Reader(this.video, this.info!, (why) => this.fail(why))
+  }
+  private feedLocal() {
+    if (!this.reader || !this.init) return
+    const local = this.preview
+    if (local && !this.media && this.pendingStart !== undefined) {
+      const init = this.init
+      void this.reader.feed(
+        this.position,
+        new Map([
+          [0, init.meta],
+          [local.meta.n, local.meta],
+        ]),
+        (m) => (m.n ? local.bytes : init.bytes),
+        ignore,
+      )
+    } else if (this.media) {
+      void this.reader.feed(
+        this.position,
+        this.transfer.metas,
+        (m) => this.transfer.read(m),
+        ignore,
+      )
+    }
+    if (
+      this.pendingStart !== undefined &&
+      this.video.readyState >= 2 &&
+      !this.video.seeking &&
+      Math.abs(this.video.currentTime - this.pendingStart) < 0.1
+    ) {
+      this.pendingStart = undefined
+      this.loading = false
+    }
   }
   private fill() {
     if (!this.worker || !this.media || this.transfer.size > MAX_CACHE - MAX_FRAGMENT) return
@@ -584,19 +646,21 @@ export class Party {
       this.last &&
       last &&
       this.info &&
-      (last.end >= this.info.duration || last.end >= this.video.currentTime + 15)
+      (last.end >= this.info.duration || last.end >= this.position + 15)
     )
       return
     this.lastFill = now()
     this.worker.postMessage({
-      t: this.video.currentTime,
+      t: this.position,
       generation: this.gen,
       lead: this.info && this.info.mbps > 22 ? 10 : 15,
     })
   }
-  private reset(playing: boolean) {
+  private reset(playing: boolean, t = this.position) {
     this.gen++
     this.transfer.clear()
+    this.preview = undefined
+    if (this.reader) this.openLocal(t)
     this.last = 0
     this.go = 0
     this.preparing = now()
@@ -607,7 +671,7 @@ export class Party {
     this.fill()
   }
   toggle() {
-    if (!this.host || !this.info || !this.init) return
+    if (!this.host || !this.info || !this.init || this.loading) return
     if (['playing', 'scheduled', 'preparing', 'buffering'].includes(this.mode)) {
       this.mode = 'paused'
       this.video.pause()
@@ -618,9 +682,10 @@ export class Party {
       this.go = 0
       this.send()
     } else if (!this.media || this.mode === 'finished') {
-      if (this.mode === 'finished') this.video.currentTime = 0
+      const start = this.mode === 'finished' ? 0 : this.position
+      if (this.mode === 'finished' && !this.reader) this.video.currentTime = 0
       this.media = token()
-      this.reset(true)
+      this.reset(true, start)
     } else {
       this.mode = 'preparing'
       this.preparing = now()
@@ -632,14 +697,25 @@ export class Party {
     if (!this.host || !this.info || !Number.isFinite(t)) return
     const playing = ['playing', 'buffering', 'scheduled', 'preparing'].includes(this.mode)
     this.video.pause()
-    this.video.currentTime = Math.max(0, Math.min(t, this.info.duration - 0.04))
-    if (this.media) this.reset(playing)
+    const position = Math.max(0, Math.min(t, this.info.duration - 0.04))
+    if (!this.reader) this.video.currentTime = position
+    if (this.media) this.reset(playing, position)
+    else if (this.reader) {
+      this.preview = undefined
+      this.openLocal(position)
+      this.worker?.postMessage({ t: position, generation: ++this.gen, lead: 2 })
+    }
   }
   private broadcast() {
     const time = now()
+    this.feedLocal()
+    if ((this.loading || this.pendingStart !== undefined) && time - this.loadingSince > 20000) {
+      this.fail('Video preparation timed out. ' + conversion)
+      return
+    }
     if (time - this.lastSend >= 960) this.send()
     if (!this.media) return
-    this.target = this.video.currentTime
+    this.target = this.position
     if (this.state) this.transfer.state(this.state, this.target, 0)
     if (time - this.lastFill > 420) this.fill()
     this.transfer.pump()
@@ -651,6 +727,7 @@ export class Party {
       const waited = time - this.preparing
       if (
         this.last &&
+        this.pendingStart === undefined &&
         !this.video.seeking &&
         ((this.ready.size >= this.people.size - 1 && waited > 180) || waited > 4200)
       ) {
@@ -757,6 +834,10 @@ export class Party {
     this.loading = false
     this.info = undefined
     this.init = undefined
+    this.preview = undefined
+    this.pendingStart = undefined
+    this.reader?.close()
+    this.reader = undefined
     this.error = ''
     this.notice = ''
     this.worker?.terminate()

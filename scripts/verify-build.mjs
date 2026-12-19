@@ -4,14 +4,17 @@ const libraries = [
   '@fontsource-variable/manrope',
   'lucide',
   'mp4box',
+  'mediabunny',
   'trystero',
   '@trystero-p2p/core',
   '@trystero-p2p/nostr',
   '@noble/secp256k1',
 ]
-const notices = libraries
-  .map((name) => name + '\n\n' + readFileSync('node_modules/' + name + '/LICENSE', 'utf8'))
-  .join('\n\n')
+const notices =
+  'Mediabunny source (MPL-2.0)\nhttps://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz\n\n' +
+  libraries
+    .map((name) => name + '\n\n' + readFileSync('node_modules/' + name + '/LICENSE', 'utf8'))
+    .join('\n\n')
 writeFileSync('dist/third-party.txt', notices)
 const html = readFileSync('dist/index.html', 'utf8')
 for (const [, url] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
@@ -22,6 +25,7 @@ for (const ext of ['.js', '.css', '.svg', '.woff2', '.webp']) {
   if (!assets.some((name) => name.endsWith(ext))) throw new Error('Missing ' + ext)
 }
 if (!assets.some((name) => name.startsWith('pack.worker-'))) throw new Error('Missing worker')
+if (!assets.some((name) => name.startsWith('matroska-'))) throw new Error('Missing Matroska module')
 for (const file of readdirSync('dist', { recursive: true })) {
   const name = file.replaceAll('\\', '/')
   if (

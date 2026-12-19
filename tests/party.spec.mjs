@@ -76,7 +76,7 @@ test.describe('local production build', () => {
       const b = await join(link, 'Sam')
       const pages = [h, a, b]
       await expect(a.locator('#count')).toHaveText('3', { timeout: 10000 })
-      await h.setInputFiles('#file', clip)
+      await h.setInputFiles('#file', process.env.STEADY_MKV === '1' ? '.tmp/sync.mkv' : clip)
       await h.click('#play')
       await Promise.all(pages.map((p) => advancing(p, 0.4)))
       for (const p of pages)

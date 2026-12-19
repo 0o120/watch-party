@@ -550,7 +550,7 @@ function render() {
   const p = party
   if (!p?.transfer) return
   people(p)
-  const info = p.info,
+  const info = p.loading ? undefined : p.info,
     buffer = bufferAt(v, p.host ? v.currentTime : p.target)
   const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
   const preview = !!info && !p.active
@@ -606,7 +606,7 @@ function render() {
     $('status').classList.toggle('live', status === 'Playing')
     $('play').classList.toggle('alt', playing)
     label('play', playing ? 'Pause' : p.mode === 'finished' ? 'Replay' : 'Play')
-    const t = seeking ? +field('scrub').value : v.currentTime
+    const t = seeking ? +field('scrub').value : p.position
     const scrub = field('scrub')
     scrub.max = String(info.duration)
     if (!seeking) scrub.value = String(t)

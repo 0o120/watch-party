@@ -2,7 +2,7 @@
 
 [Open Watch Party](https://0o120.github.io/watch-party/)
 
-**Host** — Enter a name and choose **Create room**. Use **Copy invite** to share the link privately. Drop a local MP4 on the player. Only you can see the preview. Press **Play** to start broadcasting. Keep the tab open. **Stop broadcast** keeps chat open. **End room** disconnects everyone.
+**Host** — Enter a name and choose **Create room**. Use **Copy invite** to share the link privately. Drop a local MP4 or MKV on the player. Only you can see the preview. Press **Play** to start broadcasting. Keep the tab open. **Stop broadcast** keeps chat open. **End room** disconnects everyone.
 
 **Join** — Open the invite, enter your name and choose **Join & watch**. Use **Tap to play** if prompted. You control your own sound and fullscreen. **Sync** returns you to the host's position. Viewers help upload verified video by default. Disable this before joining or under **Connection details** on metered networks.
 
@@ -10,7 +10,17 @@ The host can use Space to play or pause and the arrow keys to skip ten seconds. 
 
 ## Compatibility and privacy
 
-Start with ordinary MP4 containing H.264/AVC and optional AAC-LC audio. The app checks the actual codecs and Media Source support. Some other MP4 codecs can work on supported devices. Fragmented input, encrypted media, complex edits, keyframes more than 30 seconds apart and fragments larger than 32 MiB require conversion. To make a compatible copy locally with FFmpeg, run
+For the widest compatibility, use an ordinary MP4 or MKV with H.264/AVC and optional AAC-LC audio. Each participant's browser needs to support the video and audio codecs in a fragmented MP4 stream.
+
+**MKV** files are repackaged locally as you watch, preserving the encoded picture and sound. HEVC, VP9, AV1, Opus, FLAC and Dolby audio depend on device and browser support. The app uses one video track and automatically picks a compatible audio track, preferring AAC or Opus. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
+
+If a movie has compatible video but unsupported audio, you can convert just the audio locally with FFmpeg.
+
+```sh
+ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0 -c:v copy -c:a aac -ac 2 output.mkv
+```
+
+Fragmented MP4 input, encrypted media, complex edits, keyframes more than 30 seconds apart and fragments larger than 32 MiB require a compatible copy. For an unencrypted source that needs video conversion, run
 
 ```sh
 ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0? -c:v libx264 -pix_fmt yuv420p -force_key_frames "expr:gte(t,n_forced*2)" -c:a aac -profile:a aac_low -movflags +faststart output.mp4
@@ -22,7 +32,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 
 ## How playback works
 
-- The host's native video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate metadata and index keyframes, even with a trailing movie index. It reads selected sample ranges, keeps edit lists and remuxes original audio and video into timestamped fragments. Viewers serialize Media Source appends and evictions.
+- The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
 - The host announces only a rolling window, targeting 15 seconds ahead and 8 behind, with keyframe alignment, an 80 MiB encoded cache cap per participant and a shorter lead at high bitrates. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers check SHA-256 for every 64 KiB block, reserve different blocks for different viewers, exchange availability and fall back to the host when necessary. **Connection details** shows verified payload origins, retries, recent sends and peer blocks appended. Actual host savings depend on connectivity and peer speed.
 - Four timestamps per clock sample estimate offset. The host waits up to 4.2 seconds for viewers to report roughly four seconds buffered, then announces a common start. Viewers gently adjust rate for moderate drift and seek for large offsets. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
@@ -50,11 +60,11 @@ npm run build
 npm run e2e
 ```
 
-The generated clips stay under `.tmp/`. The 1080p and 4K cases skip when their optional files are absent. The local suite uses a supplied sync clip if present. Browser tests use separate Playwright contexts, a test-only Nostr adapter and actual WebRTC, video decoding and audio analysis. Fault injection uses a development-only entry point. Set `BROWSER_CHANNEL=msedge` to use installed Edge. For the deployed smoke test with public signaling and only generated media, run in PowerShell
+The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip when their optional files are absent. The local suite uses a supplied MP4 sync clip if present. Set `STEADY_MKV=1` to run the 60-second drift measurement with the generated MKV. Browser tests use separate Playwright contexts, a test-only Nostr adapter and actual WebRTC, video decoding and audio analysis. Fault injection uses a development-only entry point. Set `BROWSER_CHANNEL=msedge` to use installed Edge. For the deployed smoke tests with public signaling and only generated media, run in PowerShell
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path"
+npm run e2e -- --grep "published path|MKV streaming"
 Remove-Item Env:LIVE_URL
 ```
 
