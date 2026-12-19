@@ -1,6 +1,11 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  Assembly,
+  FRAME,
+  frameLength,
+  bufferPlan,
+  resumePoint,
   Clock,
   project,
   adjust,
@@ -117,6 +122,37 @@ test('digest covers exactly the transmitted view', async () => {
     await digest(bytes.subarray(1, 4)),
     'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad',
   )
+})
+
+test('framing is bounded and tolerates duplicate and reordered data, including a partial tail', () => {
+  assert.throws(() => new Assembly(0))
+  assert.throws(() => new Assembly(BLOCK + 1))
+  assert.equal(frameLength(BLOCK, -1), 0)
+  assert.equal(frameLength(BLOCK, 5), 0)
+  assert.equal(frameLength(BLOCK, 4), BLOCK - 4 * FRAME)
+  assert.equal(frameLength(12, 1), 0)
+  const input = Uint8Array.from({ length: BLOCK }, (_, i) => i % 251)
+  const parts = new Assembly(BLOCK)
+  const frame = (i: number) => input.subarray(i * FRAME, (i + 1) * FRAME)
+  assert.equal(parts.add(0, new Uint8Array(FRAME + 1)), undefined)
+  assert.equal(parts.add(4, new Uint8Array(1)), undefined)
+  for (const i of [3, 0, 4, 3, 2, 0]) assert.equal(parts.add(i, frame(i)), undefined)
+  assert.deepEqual(parts.add(1, frame(1)), input)
+  assert.equal(parts.add(1, frame(1)), undefined)
+})
+
+test('mobile and stressed players hold more media and can restart a little behind', () => {
+  assert.deepEqual(bufferPlan(10, false, false), { start: 4, lead: 15 })
+  assert.deepEqual(bufferPlan(10, true, false), bufferPlan(93, false, false))
+  assert.deepEqual(bufferPlan(93, false, false), { start: 6, lead: 21 })
+  assert.deepEqual(bufferPlan(30, true, true), { start: 8, lead: 24 })
+  assert.equal(resumePoint(20, 60, 0.5, 6, 200), undefined)
+  assert.equal(resumePoint(20, 60, 4.5, 6, 500), undefined)
+  assert.equal(resumePoint(20, 60, 4.5, 6, 1500), 18.5)
+  assert.equal(resumePoint(20, 60, 3, 6, 1500), undefined)
+  assert.equal(resumePoint(20, 60, 3, 6, 6500), 20)
+  assert.equal(resumePoint(58, 60, 2, 6, 20), 58)
+  assert.equal(resumePoint(20, 60, 0, 6, 8000), undefined)
 })
 test('four timestamp clock handles distinct origins, variable processing and outliers', () => {
   const c = new Clock()

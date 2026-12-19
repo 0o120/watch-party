@@ -498,6 +498,7 @@ function diagnostics(p: Party, buffer: number) {
   const drift = p.follower.drift
   const measures: Record<string, string> = {
     Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
+    'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
     Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
     'Playback rate': v.playbackRate.toFixed(3) + '×',
     Viewers: String(viewers),
@@ -551,7 +552,7 @@ function render() {
   if (!p?.transfer) return
   people(p)
   const info = p.loading ? undefined : p.info,
-    buffer = bufferAt(v, p.host ? v.currentTime : p.target)
+    buffer = bufferAt(v, !p.host && p.follower.buffering ? p.target : v.currentTime)
   const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
   const preview = !!info && !p.active
   const retry = p.timedOut || (!p.host && !!p.error)
@@ -598,7 +599,8 @@ function render() {
           ? 'Ended'
           : p.mode === 'preparing' || p.mode === 'scheduled'
             ? 'Preparing…'
-            : p.mode === 'buffering' || (p.mode === 'playing' && v.readyState < 3)
+            : p.mode === 'buffering' ||
+                (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
               ? 'Buffering…'
               : 'Playing'
     show('status', !p.error && !p.offline)

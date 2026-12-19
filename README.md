@@ -33,9 +33,10 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 ## How playback works
 
 - The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
-- The host announces only a rolling window, targeting 15 seconds ahead and 8 behind, with keyframe alignment, an 80 MiB encoded cache cap per participant and a shorter lead at high bitrates. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
-- Viewers check SHA-256 for every 64 KiB block, reserve different blocks for different viewers, exchange availability and fall back to the host when necessary. **Connection details** shows verified payload origins, retries, recent sends and peer blocks appended. Actual host savings depend on connectivity and peer speed.
-- Four timestamps per clock sample estimate offset. The host waits up to 4.2 seconds for viewers to report roughly four seconds buffered, then announces a common start. Viewers gently adjust rate for moderate drift and seek for large offsets. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
+- The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Keyframes, bitrate and an 80 MiB encoded cache limit constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
+- Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
+- **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. The host waits up to 4.2 seconds for guests before scheduling playback. Each guest can finish buffering independently.
+- Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
 
 ## Development and verification
 
@@ -64,7 +65,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|MKV streaming"
+npm run e2e -- --grep "published path|MKV streaming|delayed mobile"
 Remove-Item Env:LIVE_URL
 ```
 
@@ -72,7 +73,9 @@ Push to `master` or manually run **Publish Watch Party** to build from the lockf
 
 ## Two-network checklist
 
-1. Put the host on Wi-Fi and a viewer on cellular. Open the invite, chat, and verify **From host** stays at zero through preview.
+1. Put the host on Wi-Fi and a viewer on cellular. Refresh both pages before testing an update. Open the invite, chat, and verify **From host** stays at zero through preview.
 2. Play the counter clip with sound. Seek to 1m20s, add a second viewer and pause. Compare the visible frame numbers and the audio cues after resume.
 3. Seek back to 0m12s. Watch for a minute and check drift, buffer, **From viewers**, **Forwarded** and **Peer bytes appended** on both viewers. Close one viewer during a transfer and check that playback continues.
 4. With the long fixture, pause until media uploads settle. Seek near the end and join late. Check the current buffer and sent range. Test forwarding off, file replacement, stopping, reconnecting and ending the room. Record device, browser, ICE path and stalls without saving the link.
+
+The local suite also simulates a late join on a touch viewport with 45 ms of added delay each way using the long fixture. It checks uninterrupted playback, chat delivery and tolerance of a 1.5-second offset. Separate tests remove buffered media and interrupt video delivery while the host clock keeps running. These simulations complement physical phone tests. If the buffer keeps shrinking on a real connection, compare the sustained download rate with the movie's bitrate. A lower-bitrate source may be necessary.

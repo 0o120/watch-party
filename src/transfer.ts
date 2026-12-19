@@ -1,11 +1,15 @@
 import type { Room, MessageAction, JsonValue } from 'trystero'
 import {
   BLOCK,
+  FRAME,
+  MAX_LAG,
+  Assembly,
   MAX_CACHE,
   STALE,
   blockId,
   digest,
   expectedLength,
+  frameLength,
   integer,
   permitted,
   record,
@@ -17,8 +21,10 @@ import {
 } from './protocol'
 
 type Block = { data: Uint8Array<ArrayBuffer>; source: string }
-type Job = { id: string; n: number; i: number; key: string }
-type Inflight = { from: string; at: number; tries: number }
+type Job = { id: string; n: number; i: number; key: string; ticket?: number }
+type Inflight = { from: string; at: number; ticket: number; parts?: Assembly; verifying?: boolean }
+// At most 1 MiB of requested media, shared across all sources.
+const PIPELINE = 16
 type Peer = {
   queue: Job[]
   sending: boolean
@@ -37,6 +43,7 @@ export class Transfer {
   private peers = new Map<string, Peer>()
   private available = new Map<string, Set<string>>()
   private requests = new Map<string, Inflight>()
+  private ticket = 0
   private announced = new Map<number, number>()
   private tries = new Map<string, number>()
   private jobs = new AbortController()
@@ -115,7 +122,7 @@ export class Transfer {
       this.request()
     })
     this.pull.onReceive(({ byteLength }) => byteLength <= 512)
-    this.pull.onMessage((msg, { userId }) => {
+    this.pull.onMessage((msg, { userId, metadata }) => {
       const peer = this.peers.get(userId)
       if (
         !peer ||
@@ -138,7 +145,8 @@ export class Transfer {
         this.rejected++
         return
       }
-      peer.queue.push(job)
+      // A ticket opts this pull into framed delivery. Older clients omit it.
+      peer.queue.push({ ...job, ticket: integer(metadata) ? metadata : undefined })
       void this.serve(userId, peer)
     })
   }
@@ -237,7 +245,11 @@ export class Transfer {
     )
       return 0
     const job = this.lookup(md.id)
-    return job ? expectedLength(this.metas.get(job.n)!, job.i) : 0
+    const req = this.requests.get(md.id)!
+    if (!job || req.verifying) return 0
+    const length = expectedLength(this.metas.get(job.n)!, job.i)
+    if (md.ticket === undefined && md.part === undefined) return length
+    return md.ticket === req.ticket ? frameLength(length, md.part) : 0
   }
   add(p: Piece) {
     if (
@@ -299,16 +311,23 @@ export class Transfer {
         p.queue.shift()
         this.budget -= length
         p.credit -= length
-        // One bulk send per recipient. Trystero fragments to the negotiated limit
-        // on its bulk channel, leaving control messages on the priority path.
+        // Inline sends await local channel backpressure only. Never enqueue a
+        // whole movie fragment ahead of a pending chat or timeline update.
+        const signal = this.jobs.signal
         try {
-          await this.wire.send(block.data, {
-            target: user,
-            metadata: { key: this.key, id: job.id },
-            signal: this.jobs.signal,
-          })
-          this.upload += length
-          if (!this.host) this.forwarded += length
+          const step = job.ticket === undefined ? length : FRAME
+          for (let offset = 0; offset < length; offset += step) {
+            if (signal.aborted || this.peers.get(user) !== p || !this.lookup(job.id)) return
+            const data = block.data.subarray(offset, offset + step)
+            const metadata: JsonValue = { key: job.key, id: job.id }
+            if (job.ticket !== undefined) {
+              metadata.ticket = job.ticket
+              metadata.part = offset / FRAME
+            }
+            await this.wire.send(data, { target: user, metadata, signal })
+            this.upload += data.length
+            if (!this.host) this.forwarded += data.length
+          }
           const m = this.metas.get(job.n)
           if (m && job.key === this.key && this.s && m.n) {
             this.history.push({
@@ -349,10 +368,16 @@ export class Transfer {
     const id = md.id
     const { n, i } = this.lookup(id)!
     const m = this.metas.get(n)!
-    const bytes = new Uint8Array(data)
-    const hash = await digest(bytes)
-    if (this.expected(user, md) !== bytes.length) return
     const req = this.requests.get(id)!
+    let bytes: Uint8Array<ArrayBuffer> | undefined
+    if (typeof md.part === 'number') {
+      req.parts ??= new Assembly(expectedLength(m, i))
+      bytes = req.parts.add(md.part, data)
+      if (!bytes) return
+    } else bytes = new Uint8Array(data)
+    req.verifying = true
+    const hash = await digest(bytes)
+    if (this.requests.get(id) !== req || !this.allowed(m)) return
     const peer = this.peers.get(user)
     this.finish(id)
     if (hash !== m.hashes[i]) {
@@ -417,9 +442,9 @@ export class Transfer {
       }
     }
     for (const m of [...this.metas.values()].sort((a, b) => a.n - b.n)) {
-      if (!this.allowed(m) || (m.n && m.end < this.t - 0.25)) continue
+      if (!this.allowed(m) || (m.n && m.end < this.t - MAX_LAG - 0.25)) continue
       for (let i = 0; i < m.hashes.length; i++) {
-        if (this.requests.size >= 12) return
+        if (this.requests.size >= PIPELINE) return
         const id = blockId(m.n, i)
         if (this.blocks.has(id) || this.requests.has(id)) continue
         const tries = this.tries.get(id) ?? 0
@@ -449,13 +474,14 @@ export class Transfer {
             continue
         }
         const peer = this.peers.get(from)!
-        if (peer.pending >= 10) continue
+        if (peer.pending >= PIPELINE) continue
         peer.pending++
         if (tries) this.retries++
         this.tries.set(id, tries + 1)
-        this.requests.set(id, { from, at: time, tries })
+        const ticket = (this.ticket = (this.ticket + 1) & 0x7fffffff)
+        this.requests.set(id, { from, at: time, ticket })
         void this.pull
-          .send({ key: this.key, id }, { target: from, signal: this.jobs.signal })
+          .send({ key: this.key, id }, { target: from, metadata: ticket, signal: this.jobs.signal })
           .catch(ignore)
       }
     }

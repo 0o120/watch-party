@@ -194,3 +194,85 @@ test('in-flight forwarding peer departure and interrupted host snapshots', async
     expect(await a.evaluate(() => window.party.transfer.cached)).toBe(0)
   })
 })
+
+test('repairs a browser-evicted range from verified cache without downloading again', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ h, a, start }) => {
+    await start()
+    await advancing(a, 1)
+    await h.click('button')
+    await inSync([h, a])
+    await a.waitForFunction(
+      () => {
+        const p = window.party
+        return (
+          p.video.buffered.length &&
+          p.video.buffered.end(0) > 14 &&
+          !p.reader.working &&
+          !p.transfer.requests.size
+        )
+      },
+      null,
+      { timeout: 8000 },
+    )
+    const before = await a.evaluate(async () => {
+      const p = window.party,
+        sb = p.reader.source
+      const bytes = p.transfer.fromHost
+      sb.remove(4, 10)
+      await new Promise((resolve) => sb.addEventListener('updateend', resolve, { once: true }))
+      return { bytes, end: p.video.buffered.end(0) }
+    })
+    expect(before.end).toBeLessThan(5)
+    await a.waitForFunction(() => window.party.video.buffered.end(0) > 12, null, { timeout: 5000 })
+    expect(await a.evaluate(() => window.party.transfer.fromHost)).toBe(before.bytes)
+    await h.click('button')
+    await advancing(a, 5)
+  })
+})
+
+test('recovers from an exhausted video buffer while chat and the host clock stay connected', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ h, a, start }) => {
+    await start()
+    await advancing(a, 1)
+    await h.evaluate(() => {
+      const transfer = window.party.transfer
+      window.savedWire = transfer.wire
+      transfer.wire = { send: async () => {} }
+    })
+    await a.waitForFunction(
+      () => window.party.follower.buffering && window.party.video.paused,
+      null,
+      { timeout: 28000 },
+    )
+    await a.evaluate(() => {
+      const p = window.party
+      p.video.addEventListener(
+        'playing',
+        () => {
+          const v = p.video
+          window.restarted = v.buffered.end(v.buffered.length - 1) - v.currentTime
+        },
+        { once: true },
+      )
+    })
+    await delay(1100)
+    await h.evaluate(() => {
+      window.party.transfer.wire = window.savedWire
+    })
+    await a.waitForFunction(() => window.restarted > 0, null, { timeout: 13000 })
+    const report = await a.evaluate(() => ({
+      ahead: window.restarted,
+      goal: window.party.startGoal,
+    }))
+    console.log('Refill after interruption', report)
+    expect(report.goal).toBe(8)
+    expect(report.ahead).toBeGreaterThan(5)
+    await delay(1200)
+    expect((await frame(a)).paused).toBe(false)
+    expect(Math.abs((await frame(h)).t - (await frame(a)).t)).toBeLessThan(2.1)
+  })
+})

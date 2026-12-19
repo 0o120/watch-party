@@ -9,6 +9,7 @@ import {
 } from 'trystero'
 import {
   bufferAt,
+  bufferPlan,
   Clock,
   clean,
   GRACE,
@@ -68,6 +69,10 @@ export class Party {
   private go = 0
   private preparing = 0
   private ready = new Set<string>()
+  private requestedLead = new Map<string, number>()
+  private lastLead = 0
+  private handheld = navigator.maxTouchPoints > 0 || matchMedia('(pointer: coarse)').matches
+  startGoal = 4
   private lastIndex = 0
   private lastSend = 0
   private lastFill = 0
@@ -191,6 +196,7 @@ export class Party {
       this.people.delete(userId)
       this.transfer.leave(userId)
       this.ready.delete(userId)
+      this.requestedLead.delete(userId)
       this.limits.delete(userId)
       this.limits.delete('all' + userId)
       this.limits.delete('ask' + userId)
@@ -344,6 +350,14 @@ export class Party {
       }
       if (data.type === 'ready' && data.gen === this.gen && data.media === this.media)
         this.ready.add(user)
+      if (
+        data.type === 'lead' &&
+        person &&
+        data.gen === this.gen &&
+        data.media === this.media &&
+        (data.seconds === 15 || data.seconds === 21 || data.seconds === 24)
+      )
+        this.requestedLead.set(user, data.seconds)
     } else if (
       user === this.admin &&
       data.type === 'pong' &&
@@ -390,7 +404,7 @@ export class Party {
     this.clock.samples = []
     this.ping()
     this.ask()
-    this.follow(true)
+    this.follow()
   }
   private lost() {
     if (this.failedAt) return
@@ -433,7 +447,9 @@ export class Party {
       this.reader?.close()
       this.reader = undefined
       this.transfer.clear()
-      this.follower.drift = null
+      this.follower.reset()
+      this.lastLead = 0
+      this.lagSince = 0
       this.readyAt = 0
       this.error = ''
       this.generationError = false
@@ -465,19 +481,31 @@ export class Party {
       (m) => this.transfer.appended(m),
     )
     const playing = s.mode === 'playing' || (s.mode === 'scheduled' && hostNow >= s.go)
-    this.follower.align(t, playing, s.rate, force)
+    const plan = bufferPlan(this.clock.best.rtt, this.handheld, this.follower.stressed)
+    // The host limits the shared window; a guest can only request a preset.
+    if (plan.lead !== this.lastLead) {
+      this.lastLead = plan.lead
+      this.msg({ type: 'lead', media: s.media, gen: s.gen, seconds: plan.lead }, this.admin)
+    }
+    this.startGoal = Math.min(plan.start, this.reader.appendLimit)
+    this.follower.align(t, playing, s.rate, this.startGoal, force)
     const buffer = bufferAt(this.video, t)
     if (
       s.mode === 'preparing' &&
       now() - this.readyAt > 400 &&
-      buffer >= Math.min(4, s.info.duration - t - 0.1)
+      buffer > 0 &&
+      buffer >= Math.min(this.startGoal - 0.08, s.info.duration - t - 0.1)
     ) {
       this.readyAt = now()
       this.msg({ type: 'ready', gen: s.gen, media: s.media }, this.admin)
     }
-    if (buffer < 0.05 && now() - this.lastRequest > 2000) this.ask()
-    if (buffer < 0.05 && !this.lagSince) this.lagSince = now()
-    if (buffer >= 0.05 || s.mode === 'finished') this.lagSince = 0
+    const playable =
+      playing && !this.video.paused
+        ? Math.max(buffer, bufferAt(this.video, this.video.currentTime))
+        : buffer
+    if (playable < 0.05 && now() - this.lastRequest > 2000) this.ask()
+    if (playable < 0.05 && !this.lagSince) this.lagSince = now()
+    if (playable >= 0.05 || s.mode === 'finished') this.lagSince = 0
     if (this.lagSince && now() - Math.max(this.lagSince, this.generationStart) > 18000)
       this.fail('No playable data arrived. Rejoin or ask the host to try a lower bitrate.')
   }
@@ -593,7 +621,7 @@ export class Party {
         this.send()
         if (!this.transfer.add(data.p) && m.end > this.target)
           this.fail('This video exceeds the active buffer limit. ' + conversion)
-        else if (m.end < this.target + 15) this.fill()
+        else if (m.end < this.target + this.lead) this.fill()
       }
     }
     w.postMessage({ file, audioCodecs: supportedAudio() })
@@ -639,6 +667,14 @@ export class Party {
       this.loading = false
     }
   }
+  private get lead() {
+    // Keep the existing repair allowance and room for one unusually large
+    // fragment. The hard byte check in fill also handles bitrate peaks.
+    const requested = Math.max(15, ...this.requestedLead.values())
+    const rate = this.info?.mbps ?? 0
+    const capacity = rate > 0 ? Math.floor(((MAX_CACHE - MAX_FRAGMENT) * 8) / (rate * 1e6)) - 8 : 24
+    return Math.min(requested, Math.max(10, capacity))
+  }
   private fill() {
     if (!this.worker || !this.media || this.transfer.size > MAX_CACHE - MAX_FRAGMENT) return
     const last = this.transfer.metas.get(this.last)
@@ -646,14 +682,14 @@ export class Party {
       this.last &&
       last &&
       this.info &&
-      (last.end >= this.info.duration || last.end >= this.position + 15)
+      (last.end >= this.info.duration || last.end >= this.position + this.lead)
     )
       return
     this.lastFill = now()
     this.worker.postMessage({
       t: this.position,
       generation: this.gen,
-      lead: this.info && this.info.mbps > 22 ? 10 : 15,
+      lead: this.lead,
     })
   }
   private reset(playing: boolean, t = this.position) {
@@ -665,6 +701,7 @@ export class Party {
     this.go = 0
     this.preparing = now()
     this.ready.clear()
+    this.requestedLead.clear()
     this.mode = playing ? 'preparing' : 'paused'
     this.send()
     this.transfer.add(this.init!)
@@ -826,6 +863,7 @@ export class Party {
     this.ui.redraw()
   }
   stop() {
+    this.requestedLead.clear()
     this.media = ''
     this.mode = 'idle'
     this.gen++

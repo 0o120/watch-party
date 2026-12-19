@@ -1,4 +1,8 @@
 export const BLOCK = 64 * 1024
+// Trystero 0.27 sends actions up to 16 KiB inline, including its header
+// and metadata. Larger actions require a network round trip for permission.
+export const FRAME = 15 * 1024
+export const MAX_LAG = 2
 export const MAX_FRAGMENT = 32 * 1024 * 1024
 export const MAX_CACHE = 80 * 1024 * 1024
 export const STALE = 4200
@@ -160,11 +164,62 @@ export async function digest(data: Uint8Array<ArrayBuffer>) {
 export function expectedLength(m: Meta, i: number) {
   return integer(i, m.hashes.length - 1) ? Math.min(BLOCK, m.size - i * BLOCK) : 0
 }
+export function frameLength(total: number, part: unknown) {
+  if (!integer(total, BLOCK) || !integer(part, Math.ceil(total / FRAME) - 1)) return 0
+  return Math.min(FRAME, total - part * FRAME)
+}
+
+// A partial block lives only as long as its outstanding request. Frames may
+// arrive out of order, but each position contributes to completion only once.
+export class Assembly {
+  private bytes: Uint8Array<ArrayBuffer>
+  private mask = 0
+  private filled = 0
+  constructor(length: number) {
+    if (!integer(length, BLOCK) || !length) throw new RangeError('Invalid block length')
+    this.bytes = new Uint8Array(length)
+  }
+  add(part: number, data: Uint8Array) {
+    if (
+      !data.length ||
+      data.length !== frameLength(this.bytes.length, part) ||
+      this.mask & (1 << part)
+    )
+      return
+    this.mask |= 1 << part
+    this.bytes.set(data, part * FRAME)
+    this.filled += data.length
+    if (this.filled === this.bytes.length) return this.bytes
+  }
+}
 export function bufferAt(v: HTMLVideoElement, t: number) {
   for (let i = 0; i < v.buffered.length; i++) {
     if (v.buffered.start(i) <= t + 0.08 && v.buffered.end(i) >= t) return v.buffered.end(i) - t
   }
   return 0
+}
+
+export function bufferPlan(rtt: number, handheld: boolean, stressed: boolean) {
+  if (stressed) return { start: 8, lead: 24 }
+  if (handheld || rtt >= 60) return { start: 6, lead: 21 }
+  return { start: 4, lead: 15 }
+}
+
+// Let a late join or refill use up to two seconds of the existing runway.
+// Wait for the live point first, and relax the goal if a small device buffer
+// or a very high bitrate prevents the nominal target from fitting.
+export function resumePoint(
+  t: number,
+  duration: number,
+  ahead: number,
+  goal: number,
+  waiting: number,
+) {
+  if (!(ahead > 0)) return
+  const need = waiting >= 6000 ? Math.min(goal, 2.5) : goal
+  if (ahead + 0.08 >= need || t + ahead >= duration - 0.12) return t
+  const offset = Math.min(t, MAX_LAG, need - ahead)
+  if (waiting >= 1000 && ahead + offset + 0.08 >= need) return t - offset
 }
 export class Clock {
   samples: { rtt: number; delta: number }[] = []

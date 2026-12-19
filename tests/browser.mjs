@@ -75,7 +75,7 @@ export async function inSync(pages, limit = 0.15) {
     .toBe(true)
   return Date.now() - started
 }
-export async function run(browser, base, task, probe = false) {
+export async function run(browser, base, task, setup) {
   const relay = localRelay()
   const contexts = [],
     errors = [],
@@ -83,9 +83,11 @@ export async function run(browser, base, task, probe = false) {
   const open = async (url = base, options = {}) => {
     const c = await browser.newContext({
       viewport: options.viewport ?? { width: 1280, height: 800 },
+      hasTouch: options.touch ?? false,
     })
     contexts.push(c)
     if (!live) await relay(c)
+    await setup?.(c)
     const p = await c.newPage()
     p.on('pageerror', (e) => errors.push(e.name))
     p.on('console', (m) => {
@@ -115,7 +117,6 @@ export async function run(browser, base, task, probe = false) {
           return play.call(this)
         }
       })
-    if (probe) url = url.replace('/watch-party/', '/watch-party/tests/probe.html')
     try {
       await p.goto(url, { waitUntil: 'domcontentloaded' })
     } catch {

@@ -1,4 +1,4 @@
-import { adjust, bufferAt, type Info, type Meta } from './protocol'
+import { adjust, bufferAt, MAX_LAG, resumePoint, type Info, type Meta } from './protocol'
 
 export const conversion =
   'Convert locally to MP4 with H.264 video, two-second keyframes and AAC-LC audio.'
@@ -68,6 +68,10 @@ export class Reader {
   private first = true
   private next = 0
   private removed = 0
+  private repairs = new Map<number, number>()
+  private lastRepair = -Infinity
+  // Lower this when the device cannot hold the entire network reserve in MSE.
+  appendLimit = Infinity
   constructor(
     private video: HTMLVideoElement,
     private info: Info,
@@ -96,13 +100,63 @@ export class Reader {
     await wait(this.source, 'updateend', this.abort.signal)
     this.removed = end
   }
+  private async append(data: Uint8Array<ArrayBuffer>, t: number) {
+    const source = this.source!
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (this.abort.signal.aborted) return false
+      try {
+        source.appendBuffer(data)
+        await wait(source, 'updateend', this.abort.signal)
+        return true
+      } catch (e) {
+        if (!(e instanceof DOMException && e.name === 'QuotaExceededError')) throw e
+        if (!attempt) {
+          await this.evict(t, true)
+          continue
+        }
+        // Leave the remaining verified fragments in the bounded cache and
+        // append as space becomes available, instead of killing the session.
+        const ahead = bufferAt(this.video, t)
+        if (ahead < 1.5) throw e
+        this.appendLimit = Math.max(1, Math.floor(ahead - 0.5))
+      }
+    }
+    return false
+  }
+
+  private async repair(
+    t: number,
+    metas: Map<number, Meta>,
+    read: (m: Meta) => Uint8Array<ArrayBuffer> | undefined,
+  ) {
+    // Mobile media sources can evict even future ranges. The append cursor
+    // alone cannot tell us whether a previously appended fragment survived.
+    if (this.first || this.next <= 1 || performance.now() - this.lastRepair < 150) return false
+    const ahead = bufferAt(this.video, t)
+    if (ahead >= Math.min(this.appendLimit, 8)) return false
+    const edge = t + ahead
+    const missing = [...metas.values()].find(
+      (m) => m.n > 0 && m.n < this.next && m.start <= edge + 0.08 && m.end > edge + 0.1,
+    )
+    if (!missing) return false
+    for (const n of this.repairs.keys()) if (!metas.has(n)) this.repairs.delete(n)
+    const attempts = this.repairs.get(missing.n) ?? 0
+    if (attempts >= 2) return false
+    const data = read(missing)
+    if (!data) return false
+    this.lastRepair = performance.now()
+    this.repairs.set(missing.n, attempts + 1)
+    const ended = this.ms.readyState === 'ended'
+    if ((await this.append(data, t)) && ended && !this.abort.signal.aborted) this.ms.endOfStream()
+    return true
+  }
   async feed(
     target: number,
     metas: Map<number, Meta>,
     read: (m: Meta) => Uint8Array<ArrayBuffer> | undefined,
     appended: (m: Meta) => void,
   ) {
-    if (this.working || this.abort.signal.aborted || this.ms.readyState === 'ended') return
+    if (this.working || this.abort.signal.aborted) return
     this.working = true
     try {
       await this.opened
@@ -110,11 +164,20 @@ export class Reader {
         this.source = this.ms.addSourceBuffer(this.info.mime)
         this.ms.duration = this.info.duration
       }
-      const sb = this.source
+      const focus =
+        !this.video.paused && Math.abs(target - this.video.currentTime) <= MAX_LAG
+          ? this.video.currentTime
+          : target
+      if (
+        (await this.repair(focus, metas, read)) ||
+        this.ms.readyState === 'ended' ||
+        this.abort.signal.aborted
+      )
+        return
       // Pick a preceding RAP for a late join, or resume at the current RAP
       // after a prolonged outage that outlasted the entire repair window.
       const expected = metas.get(this.next)
-      if (this.initialized && (!expected || expected.end < target - 0.25)) {
+      if (this.initialized && (!expected || expected.end < target - MAX_LAG - 0.25)) {
         const start = [...metas.values()].find(
           (m) => m.n && m.start <= target + 0.001 && m.end > target - 0.001,
         )
@@ -125,19 +188,12 @@ export class Reader {
       for (let count = 0; count < 5; count++) {
         const m = metas.get(this.next)
         if (!m) return
+        if (bufferAt(this.video, focus) > this.appendLimit) return
         const data = read(m)
         if (!data) return
         if (this.initialized) await this.evict(Math.min(target, this.video.currentTime))
         if (this.abort.signal.aborted) return
-        try {
-          sb.appendBuffer(data)
-        } catch (e) {
-          if (!(e instanceof DOMException && e.name === 'QuotaExceededError')) throw e
-          await this.evict(target, true)
-          sb.appendBuffer(data)
-        }
-        await wait(sb, 'updateend', this.abort.signal)
-        if (this.abort.signal.aborted) return
+        if (!(await this.append(data, focus)) || this.abort.signal.aborted) return
         appended(m)
         if (!m.n) {
           this.initialized = true
@@ -168,8 +224,23 @@ export class Follower {
   private correcting = false
   private trying = false
   private jump = -Infinity
-  private wasPlaying = false
+  private waitingSince = 0
+  private filling = true
+  stressed = false
+  get buffering() {
+    return this.filling && this.waitingSince > 0
+  }
   constructor(private video: HTMLVideoElement) {}
+  reset() {
+    this.drift = null
+    this.filling = true
+    this.correcting = false
+    this.waitingSince = 0
+    this.jump = -Infinity
+    this.stressed = false
+    this.blocked = false
+    this.video.playbackRate = 1
+  }
   async play() {
     if (this.trying) return
     this.trying = true
@@ -182,19 +253,62 @@ export class Follower {
       this.trying = false
     }
   }
-  align(t: number, playing: boolean, rate: number, force = false) {
+  align(t: number, playing: boolean, rate: number, goal: number, force = false) {
     const v = this.video
     const error = t - v.currentTime
     this.drift = v.readyState >= 2 ? -error * 1000 : null
     const buffered = bufferAt(v, t)
-    if (!playing && !v.paused) v.pause()
-    if (v.readyState < 1) return
+    const local = bufferAt(v, v.currentTime)
     const now = performance.now()
+    if (!playing) {
+      if (!v.paused) v.pause()
+      this.filling = true
+      this.waitingSince = 0
+      this.correcting = false
+    } else {
+      // Stop the media element's automatic short restart after a real stall.
+      // Pausing here lets successive fragments accumulate first.
+      if (
+        !this.filling &&
+        !this.trying &&
+        !v.seeking &&
+        !this.blocked &&
+        v.readyState < 3 &&
+        local < 0.12 &&
+        t < v.duration - 0.15
+      ) {
+        v.pause()
+        this.filling = true
+        this.stressed = true
+      }
+      if (this.filling) this.waitingSince ||= now
+      else if (!v.paused && local < 2.5 && t < v.duration - 3) this.stressed = true
+    }
+    if (v.readyState < 1) return
     // A platform seek can land outside all buffered ranges and remain pending.
     // Allow one correction back to an available frame without chasing a stall.
     if (v.seeking && (Math.abs(error) < 0.5 || now - this.jump < 700)) return
+    if (playing && this.filling) {
+      const start =
+        force && buffered > 0
+          ? t
+          : resumePoint(t, v.duration, buffered, goal, now - this.waitingSince)
+      if (start === undefined || (start < t && bufferAt(v, start) < buffered + t - start - 0.1))
+        return
+      if (Math.abs(start - v.currentTime) > 0.06) {
+        v.currentTime = start
+        this.jump = now
+      }
+      this.filling = false
+      this.waitingSince = 0
+      this.correcting = false
+      v.playbackRate = rate
+      if (v.paused && !this.blocked) void this.play()
+      return
+    }
+    const safeJump = buffered >= Math.min(3, Math.max(0, v.duration - t - 0.12))
     if (
-      (force || Math.abs(error) > (playing ? 0.5 : 0.004)) &&
+      (force || (playing ? Math.abs(error) > MAX_LAG && safeJump : Math.abs(error) > 0.004)) &&
       buffered > 0 &&
       (force || now - this.jump > (playing ? 550 : 130))
     ) {
@@ -203,18 +317,12 @@ export class Follower {
       this.correcting = false
       v.playbackRate = rate
     } else {
-      const ratio = playing ? adjust(error, this.correcting) : 1
+      // Do not speed up a viewer whose buffer is running low. A small
+      // offset is preferable to skipping a scene or draining the last frame.
+      const ratio = playing && (error < 0 || local >= goal) ? adjust(error, this.correcting) : 1
       this.correcting = ratio !== 1
       if (Math.abs(v.playbackRate - rate * ratio) > 0.0005) v.playbackRate = rate * ratio
     }
-    if (
-      playing &&
-      v.paused &&
-      !this.blocked &&
-      buffered > 0 &&
-      (this.wasPlaying || buffered >= 0.4 || v.duration - t < 0.5)
-    )
-      void this.play()
-    this.wasPlaying = playing
+    if (playing && v.paused && !this.blocked && buffered > 0) void this.play()
   }
 }
