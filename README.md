@@ -16,12 +16,15 @@ Choose a setting below the preview before pressing Play. Each new file starts on
 | --- | --- |
 | Original quality | Source resolution, frame rate and encoded data |
 | Auto | Up to 720p, starting at up to 2.5 Mbps and adjusting to viewer conditions |
+| 2160p (4K) | Up to 3840 × 2160 at a 15 Mbps target |
 | 1080p | Up to 1920 × 1080 at a 5 Mbps target |
 | 720p | Up to 1280 × 720 at a 2.5 Mbps target |
 | 480p | Up to 854 × 480 at a 1 Mbps target |
-| Custom | Choose a resolution limit and 0.25–20 Mbps |
+| Custom | Choose a resolution limit up to 2160p and 0.25–20 Mbps |
 
 The targets apply to video. The original audio adds to the total. **Connection details** shows the measured encoded stream rate including audio and packaging. Selecting a high target on a small file can increase the transfer size.
+
+For 4K, choose **2160p (4K)** or select **Custom** and set **Max resolution** to 2160p. The host needs to encode UHD in real time and each viewer needs 4K H.264 decoding support. If the source is already a suitable 4K stream, **Original quality** saves encoding work and preserves frame rates above 30 fps.
 
 The optional encoder uses WebCodecs on the host in a dedicated worker. It prefers hardware acceleration and can use software when available. It makes H.264 video at up to 30 fps, preserves aspect ratio and avoids upscaling. Transcoding uses extra processing power and can soften the image. If the encoder falls behind, playback can pause while it catches up. Choose a lower resolution or return to Original. An encoder failure returns the host to private preview without silently sending the original.
 
@@ -54,7 +57,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 - The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
 - The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Keyframes, bitrate and an 80 MiB encoded cache limit constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
-- **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
+- **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto and 2160p can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
 - Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
 
 ## Development and verification
@@ -84,7 +87,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality"
+npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality|2160p 4K"
 Remove-Item Env:LIVE_URL
 ```
 

@@ -948,6 +948,10 @@ export class Party {
     }
     if (this.mode === 'preparing') {
       const waited = time - this.preparing
+      // A touch viewer needs three two-second fragments. UHD encoding can
+      // take most of that time, so allow a longer initial wait until someone is ready.
+      const extendedStart = this.encoder?.auto || this.quality.height === 2160
+      const guestWait = extendedStart && !this.ready.size ? 8500 : 4200
       if (
         this.last &&
         (!this.encoder ||
@@ -955,8 +959,7 @@ export class Party {
           until - this.position >= Math.min(4, this.info!.duration - this.position - 0.1)) &&
         this.pendingStart === undefined &&
         !this.video.seeking &&
-        ((this.ready.size >= this.people.size - 1 && waited > 180) ||
-          waited > (this.encoder?.auto && !this.ready.size ? 8500 : 4200))
+        ((this.ready.size >= this.people.size - 1 && waited > 180) || waited > guestWait)
       ) {
         this.go = time + (this.people.size > 1 ? 480 : 120)
         this.mode = 'scheduled'

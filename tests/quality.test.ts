@@ -15,6 +15,7 @@ const source: Info = {
 test('Original is a true bypass and all encodes respect the source aspect and caps', () => {
   assert.equal(streamProfile(source, original), source)
   for (const [mode, w, h, rate] of [
+    ['2160', 1920, 1080, 15],
     ['1080', 1920, 1080, 5],
     ['720', 1280, 720, 2.5],
     ['480', 854, 480, 1],
@@ -34,6 +35,27 @@ test('Original is a true bypass and all encodes respect the source aspect and ca
   for (const rate of [NaN, Infinity, 0, 0.24, 20.1])
     assert.throws(() => quality('custom', 720, rate))
   assert.throws(() => quality('custom', 1440, 2))
+})
+test('4K preset and custom encode at UHD dimensions with matching level, audio and orientation', () => {
+  const uhd = { ...source, width: 3840, height: 2160, mbps: 35 }
+  for (const setting of [quality('2160'), quality('custom', 2160, 12.5)]) {
+    const out = streamProfile(uhd, setting)
+    assert.deepEqual([out.width, out.height, out.fps, out.mbps], [3840, 2160, 30, setting.mbps])
+    assert.equal(out.mime, 'video/mp4; codecs="avc1.640033, mp4a.40.2"')
+  }
+  const portrait = streamProfile(
+    { ...uhd, width: 4320, height: 7680, mime: 'video/mp4; codecs="avc1.640034"' },
+    quality('2160'),
+  )
+  assert.deepEqual(
+    [portrait.width, portrait.height, portrait.mime],
+    [2160, 3840, 'video/mp4; codecs="avc1.640033"'],
+  )
+  assert.equal(streamProfile(uhd, original), uhd)
+  assert.equal(
+    streamProfile(uhd, quality('1080')).mime,
+    'video/mp4; codecs="avc1.420028, mp4a.40.2"',
+  )
 })
 test('Auto needs sustained pressure, ignores departed and stale peers and steps up slowly', () => {
   const auto = new AutoRate(2.5)

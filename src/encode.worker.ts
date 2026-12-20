@@ -15,6 +15,7 @@ import {
 } from 'mediabunny'
 import { findAudio, join } from './matroska'
 import { MAX_FRAGMENT, piece, type Info } from './protocol'
+import { encoderCodec } from './quality'
 
 type Start = { file: File; profile: Info; t: number; audioCodecs: string[]; software?: boolean }
 const unsupported =
@@ -30,7 +31,7 @@ async function configuration(profile: Info, software = false) {
   for (const hardwareAcceleration of preferences) {
     for (const bitrateMode of ['constant', 'variable'] as const) {
       const config: VideoEncoderConfig = {
-        codec: 'avc1.420028',
+        codec: encoderCodec(width, height),
         width,
         height,
         framerate: fps,
@@ -43,7 +44,13 @@ async function configuration(profile: Info, software = false) {
       if ((await VideoEncoder.isConfigSupported(config)).supported) return config
     }
   }
-  throw new Error('No encoder profile. ' + unsupported)
+  throw new Error(
+    'This browser cannot encode ' +
+      width +
+      ' × ' +
+      height +
+      '. Try a lower resolution or Original.',
+  )
 }
 
 function frameFor(

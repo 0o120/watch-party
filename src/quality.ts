@@ -1,17 +1,28 @@
 import type { Info } from './protocol'
-export type ModeName = 'original' | 'auto' | '1080' | '720' | '480' | 'custom'
+export const profiles = { '2160': 15, '1080': 5, '720': 2.5, '480': 1 } as const
+export type ModeName = 'original' | 'auto' | keyof typeof profiles | 'custom'
 export type Quality = { mode: ModeName; height: number; mbps: number }
 export const original: Quality = { mode: 'original', height: 0, mbps: 0 }
-export const profiles: Record<'1080' | '720' | '480', number> = { '1080': 5, '720': 2.5, '480': 1 }
+
+function isPreset(mode: string): mode is keyof typeof profiles {
+  return Object.hasOwn(profiles, mode)
+}
+
+// Use High Profile, Level 5.1 for UHD at up to 30 fps. Choose from the
+// actual output dimensions so a smaller source keeps the existing profile.
+export function encoderCodec(width: number, height: number) {
+  return Math.max(width, height) > 1920 || Math.min(width, height) > 1080
+    ? 'avc1.640033'
+    : 'avc1.420028'
+}
 
 export function quality(mode: string, customHeight = 720, customRate = 2.5): Quality {
   if (mode === 'original') return original
   if (mode === 'auto') return { mode, height: 720, mbps: 2.5 }
-  if (mode === '1080' || mode === '720' || mode === '480')
-    return { mode, height: Number(mode), mbps: profiles[mode] }
+  if (isPreset(mode)) return { mode, height: Number(mode), mbps: profiles[mode] }
   if (
     mode === 'custom' &&
-    [480, 720, 1080].includes(customHeight) &&
+    isPreset(String(customHeight)) &&
     Number.isFinite(customRate) &&
     customRate >= 0.25 &&
     customRate <= 20
@@ -30,6 +41,8 @@ export function streamProfile(source: Info, choice: Quality): Info {
     (vertical ? long : choice.height) / source.height,
   )
   const even = (n: number) => Math.max(2, Math.round((n * scale) / 2) * 2)
+  const width = even(source.width),
+    height = even(source.height)
   const fps = Math.max(1, Math.min(30, Math.round(source.fps || 30)))
   const mbps =
     choice.mode === 'auto'
@@ -37,11 +50,11 @@ export function streamProfile(source: Info, choice: Quality): Info {
       : choice.mbps
   return {
     ...source,
-    width: even(source.width),
-    height: even(source.height),
+    width,
+    height,
     fps,
     mbps,
-    mime: source.mime.replace(/codecs="[^,"]+/, 'codecs="avc1.420028'),
+    mime: source.mime.replace(/codecs="[^,"]+/, 'codecs="' + encoderCodec(width, height)),
   }
 }
 

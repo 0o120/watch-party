@@ -6,6 +6,59 @@ const size = (p) => p.locator('video').evaluate((v) => [v.videoWidth, v.videoHei
 async function waitSize(p, w, h) {
   await expect.poll(() => size(p), { timeout: 17000 }).toEqual([w, h])
 }
+
+test('2160p 4K preset and Custom play real UHD frames with sound', async ({ browser, baseURL }) => {
+  test.skip(!existsSync('.tmp/uhd.mp4'), 'Generate the UHD test source')
+  await run(browser, baseURL, async ({ host, join }) => {
+    const { h, link } = await host(),
+      v = await join(link, 'Robin', { touch: true, viewport: { width: 390, height: 844 } })
+    await h.setInputFiles('#file', '.tmp/uhd.mp4')
+    await expect(h.locator('#qualityMode')).toHaveValue('original')
+    await h.selectOption('#qualityMode', '2160')
+    await expect(h.locator('#qualityHint')).toContainText('3840 × 2160 · 15 Mbps')
+    expect(await number(v, 'From host')).toBe(0)
+    const start = Date.now()
+    await h.click('#play')
+    await advancing(v, 0.5)
+    await waitSize(h, 3840, 2160)
+    await waitSize(v, 3840, 2160)
+    const startup = Date.now() - start
+    const before = await frame(v)
+    const peak = await sound(v)
+    expect(peak).toBeGreaterThan(0.001)
+    await advancing(v, 8)
+    await inSync([h, v], 0.25)
+    const after = await frame(v)
+    const rate = await number(h, 'Encoded stream')
+    console.log('UHD preset', {
+      startup,
+      rate,
+      peak,
+      frames: after.frames - before.frames,
+      buffer: after.end - after.t,
+    })
+    expect(after.frames - before.frames).toBeGreaterThan(140)
+    expect(rate).toBeGreaterThan(1)
+    expect(rate).toBeLessThan(18)
+    await h.click('#play')
+    await expect(v.locator('#status')).toHaveText('Host paused')
+    await h.selectOption('#qualityMode', 'custom')
+    await h.selectOption('#qualitySize', '2160')
+    await h.fill('#qualityRate', '10')
+    await h.click('#applyQuality')
+    await expect(h.locator('#qualityHint')).toContainText('3840 × 2160 · 10 Mbps')
+    await inSync([h, v], 0.05)
+    await h.click('#play')
+    await advancing(v, 11)
+    await waitSize(v, 3840, 2160)
+    const custom = await number(h, 'Encoded stream')
+    console.log('UHD custom Mbps', custom)
+    expect(custom).toBeGreaterThan(1)
+    expect(custom).toBeLessThan(rate)
+    await h.click('#stop')
+    await expect.poll(() => number(v, 'Cached')).toBe(0)
+  })
+})
 test('broadcast quality keeps local detail and returns to Original mid-film', async ({
   browser,
   baseURL,
@@ -108,7 +161,7 @@ test('Original stays available when the host lacks WebCodecs', async ({ browser,
         a = await join(link, 'Terry')
       await h.setInputFiles('#file', '.tmp/sync.mp4')
       await expect(h.locator('#qualityHint')).toContainText('WebCodecs')
-      expect(await h.locator('#qualityMode option:disabled').count()).toBe(5)
+      expect(await h.locator('#qualityMode option:disabled').count()).toBe(6)
       await h.click('#play')
       await advancing(a, 0.3)
     },
