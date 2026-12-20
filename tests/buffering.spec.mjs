@@ -4,7 +4,7 @@ import { run, frame, advancing, delay, number, seek } from './browser.mjs'
 
 // Preserve the actual data channel and decoding. Add propagation delay to
 // every send in both directions, without reducing available bandwidth.
-const delayed = (context) =>
+const delayed = (context, latency = 45) =>
   context.addInitScript((ms) => {
     const original = RTCDataChannel.prototype.send
     RTCDataChannel.prototype.send = function (data) {
@@ -34,7 +34,26 @@ const delayed = (context) =>
       },
       true,
     )
-  }, 45)
+  }, latency)
+
+test('connection health detects a high-latency host connection before playback', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { link } = await host()
+      const v = await join(link, 'Taylor')
+      await expect.poll(() => number(v, 'Clock RTT'), { timeout: 8000 }).toBeGreaterThan(350)
+      await expect(v.locator('#health')).toHaveText('Poor')
+      await expect(v.locator('#healthReason')).toContainText('to the host')
+      console.log('High latency', await v.locator('#healthReason').textContent())
+    },
+    (context) => delayed(context, 200),
+  )
+})
 
 test('delayed mobile late join buffers a sustained 8 Mbps stream without stalling', async ({
   browser,

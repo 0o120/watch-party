@@ -853,6 +853,63 @@ summary,
   color: #cdcbd1;
   font-weight: 650;
 }
+#health {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  padding: 4px 9px;
+  border-radius: 20px;
+  color: var(--muted);
+  background: color-mix(in srgb, currentColor 10%, transparent);
+  font-size: 12px;
+  font-weight: 750;
+}
+#health::before {
+  content: '';
+  flex: none;
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  border-radius: 50%;
+}
+#health[data-state='Good'] {
+  color: #80e2b7;
+}
+#health[data-state='Fair'],
+#health[data-state='Reconnecting'] {
+  color: #f5c779;
+}
+#health[data-state='Poor'],
+#health[data-state='Offline'] {
+  color: var(--soft);
+}
+#details summary svg:last-child {
+  margin-left: 0;
+}
+#connectionSummary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 14px;
+  color: var(--muted);
+  font-size: 13px;
+}
+@media (max-width: 430px) {
+  #details summary {
+    padding-inline: 12px;
+    gap: 6px;
+  }
+  #details summary svg:first-child {
+    display: none;
+  }
+  #health {
+    padding: 4px 7px;
+    gap: 4px;
+    font-size: 11px;
+  }
+}
 summary::-webkit-details-marker {
   display: none;
 }
@@ -870,7 +927,7 @@ summary:focus-visible,
 #chatTitle:focus-visible {
   outline-offset: -4px;
 }
-#method,
+#connectionSummary,
 #metrics,
 #inRoomAssist {
   margin: 0 19px 17px;
@@ -882,6 +939,20 @@ summary:focus-visible,
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 14px;
+}
+@media (max-width: 480px) {
+  #connectionSummary,
+  #metrics,
+  #inRoomAssist {
+    margin-inline: 13px;
+  }
+  #metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  #metrics dt {
+    font-size: 12px;
+  }
 }
 dd {
   color: var(--ink);

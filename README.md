@@ -16,6 +16,18 @@ Tap the message field to type. When the on-screen keyboard opens, the typing bar
 
 The typing bar uses the browser's keyboard bounds when available and the visible viewport otherwise. The input stays mounted to preserve focus, emoji insertion and text selection. A keyboard that reports neither its position nor a change in visible space can still cover a field.
 
+## Connection health
+
+The badge beside **Connection details** estimates the current connection. Expand the panel to see why. The host sees the slowest measured viewer link. Each viewer sees their link to the host, with local playback conditions included.
+
+- **Good** indicates a measured round trip below 150 ms.
+- **Fair** indicates 150–349 ms, a sustained low buffer or several recent retries.
+- **Poor** indicates 350 ms or more, or a stall while refilling the video buffer.
+
+Waiting, connecting and reconnecting have their own indicators. An idle download with a full buffer is normal. These are estimates, and a low round-trip time alone cannot guarantee enough bandwidth.
+
+Transfer totals use B, KB, MB and GB with 1,000 bytes per KB. Hover over a value to see the exact byte count. **From host** counts verified data received during the session. **Cached** shows how much video is currently held for playback and sharing.
+
 ## Broadcast quality
 
 Choose a setting below the preview before pressing Play. Each new file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
@@ -110,7 +122,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|phone chat|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|phone chat|connection details|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 

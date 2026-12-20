@@ -18,12 +18,18 @@ export const frame = (p) =>
     start: v.buffered.length ? v.buffered.start(0) : null,
     end: v.buffered.length ? v.buffered.end(v.buffered.length - 1) : null,
   }))
-export const metric = (p, key) =>
-  p.locator('#metrics').evaluate((el, key) => {
-    const row = Array.from(el.querySelectorAll('div')).find((r) => r.firstChild.textContent === key)
-    return row?.lastChild.textContent
-  }, key)
-export const number = async (p, key) => parseFloat(await metric(p, key))
+export const metric = (p, key, exact = false) =>
+  p.locator('#metrics').evaluate(
+    (el, { key, exact }) => {
+      const row = Array.from(el.querySelectorAll('div')).find(
+        (r) => r.firstChild.textContent === key,
+      )
+      if (exact && row?.lastChild.dataset.bytes !== undefined) return row.lastChild.dataset.bytes
+      return row?.lastChild.textContent
+    },
+    { key, exact },
+  )
+export const number = async (p, key) => parseFloat(await metric(p, key, true))
 export async function seek(p, t) {
   await p.locator('#scrub').evaluate((el, t) => {
     el.value = String(t)

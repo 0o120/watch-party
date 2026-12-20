@@ -37,6 +37,7 @@ import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
 import { composer } from './composer'
 import { fullscreenPlayer } from './fullscreen'
+import { connectionHealth, formatBytes } from './diagnostics'
 import { bufferAt, clean, readInvite } from './protocol'
 import './style.css'
 
@@ -597,35 +598,31 @@ function diagnostics(p: Party, buffer: number) {
   const x = p.transfer
   const viewers = p.people.size - Number(p.people.has(p.admin))
   const drift = p.follower.drift
-  const measures: Record<string, string> = {
-    'Stream resolution':
-      p.active && p.streamInfo ? p.streamInfo.width + ' × ' + p.streamInfo.height : '—',
-    'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
-    Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
-    'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
-    'Local picture': p.info ? picture.label : '—',
-    Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
-    'Playback rate': v.playbackRate.toFixed(3) + '×',
-    Viewers: String(viewers),
-    Upload: p.up.toFixed(2) + ' Mbps',
-    Download: p.down.toFixed(2) + ' Mbps',
-    'From host': String(x.fromHost) + ' B',
-    'From viewers': String(x.fromGuests) + ' B',
-    Forwarded: String(x.forwarded) + ' B',
-    Sent: String(x.upload) + ' B',
-    Retries: String(x.retries),
-    'Duplicate or invalid': String(x.raw - x.fromHost - x.fromGuests) + ' B',
-    Cached: String(x.cached) + ' B',
-    'First ICE path': p.path,
-    'Peer bytes appended': String(x.usableGuest) + ' B',
-    'First peer block': x.firstSample || '—',
-    'Latest peer block': x.sample || '—',
-    'Refused requests': String(x.rejected),
-    'Sent range': x.history.length
-      ? x.history.at(-1)!.start.toFixed(1) + '–' + x.history.at(-1)!.end.toFixed(1) + ' s'
-      : '—',
-    'Clock RTT': p.clock.samples.length ? p.clock.best.rtt.toFixed(1) + ' ms' : '—',
+  const playing =
+    !p.host &&
+    p.mode === 'playing' &&
+    !p.follower.blocked &&
+    !p.error &&
+    !v.seeking &&
+    p.target + 3 < (p.info?.duration ?? 0)
+  const health = connectionHealth({
+    host: p.host,
+    viewers,
+    connected: p.host ? viewers > 0 : !!p.received,
+    timedOut: p.timedOut,
+    reconnecting: !!p.offline || p.peerInterrupted,
+    rtt: p.host ? p.peerRtt : (p.clock.samples.at(-1)?.rtt ?? p.peerRtt),
+    stalled: playing && p.follower.buffering && p.follower.stressed,
+    lowBuffer: playing && risk > 5,
+    retrying: playing && p.retrying,
+  })
+  const badge = $('health')
+  if (badge.textContent !== health.label) {
+    badge.textContent = health.label
+    badge.dataset.state = health.label
+    badge.setAttribute('aria-label', 'Connection health, ' + health.label)
   }
+  text('healthReason', health.reason)
   text(
     'method',
     !p.active
@@ -639,6 +636,36 @@ function diagnostics(p: Party, buffer: number) {
             : 'Receiving from host',
   )
   if (!$<HTMLDetailsElement>('details').open) return
+  // Numeric entries are byte counts. Keep the exact integer for inspection.
+  const measures: Record<string, string | number> = {
+    'Stream resolution':
+      p.active && p.streamInfo ? p.streamInfo.width + ' × ' + p.streamInfo.height : '—',
+    'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
+    Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
+    'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
+    'From host': x.fromHost,
+    Cached: x.cached,
+    'Local picture': p.info ? picture.label : '—',
+    Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
+    'Playback rate': v.playbackRate.toFixed(3) + '×',
+    Viewers: String(viewers),
+    Upload: p.up.toFixed(2) + ' Mbps',
+    Download: p.down.toFixed(2) + ' Mbps',
+    'From viewers': x.fromGuests,
+    Forwarded: x.forwarded,
+    Sent: x.upload,
+    Retries: String(x.retries),
+    'Duplicate or invalid': x.raw - x.fromHost - x.fromGuests,
+    'First ICE path': p.path,
+    'Peer bytes appended': x.usableGuest,
+    'First peer block': x.firstSample || '—',
+    'Latest peer block': x.sample || '—',
+    'Refused requests': String(x.rejected),
+    'Sent range': x.history.length
+      ? x.history.at(-1)!.start.toFixed(1) + '–' + x.history.at(-1)!.end.toFixed(1) + ' s'
+      : '—',
+    'Clock RTT': p.clock.samples.length ? p.clock.best.rtt.toFixed(1) + ' ms' : '—',
+  }
   const list = $('metrics')
   if (!list.childElementCount) {
     for (const k in measures) {
@@ -648,8 +675,13 @@ function diagnostics(p: Party, buffer: number) {
     }
   }
   Object.values(measures).forEach((value, i) => {
-    const dd = list.children[i].lastElementChild!
-    if (dd.textContent !== value) dd.textContent = value
+    const dd = list.children[i].lastElementChild as HTMLElement
+    if (typeof value === 'number') {
+      if (dd.dataset.bytes === String(value)) return
+      dd.dataset.bytes = String(value)
+      dd.title = value.toLocaleString('en-US') + (value === 1 ? ' byte' : ' bytes')
+      dd.textContent = formatBytes(value)
+    } else if (dd.textContent !== value) dd.textContent = value
   })
 }
 function render() {

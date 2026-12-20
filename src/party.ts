@@ -118,6 +118,13 @@ export class Party {
   network = ''
   notice = ''
   path = '—'
+  peerRtt: number | null = null
+  peerInterrupted = false
+  private retriesAtLastSample = 0
+  private retryUntil = 0
+  get retrying() {
+    return now() < this.retryUntil
+  }
   down = 0
   up = 0
   target = 0
@@ -511,6 +518,8 @@ export class Party {
       this.generationError = false
       this.info = s.info ?? undefined
       this.generationStart = now()
+      this.retryUntil = 0
+      this.retriesAtLastSample = this.transfer.retries
       this.lastHealth = 0
       if (s.info) {
         try {
@@ -1024,6 +1033,8 @@ export class Party {
     this.up = (x.upload - sample.up) * factor
     this.down = (x.raw - sample.down) * factor
     this.measure = { at: now(), up: x.upload, down: x.raw }
+    if (x.retries - this.retriesAtLastSample >= 3) this.retryUntil = now() + 6000
+    this.retriesAtLastSample = x.retries
     const offline =
       'Signaling is offline. Check your internet connection or retry on a different network.'
     if (
@@ -1032,27 +1043,40 @@ export class Party {
     )
       this.network = offline
     else if (this.network === offline) this.network = ''
-    const peers = Object.values(this.room.getPeers())
-    if (!peers.length) this.path = '—'
-    else if (peers[0].connection)
-      void peers[0].connection
-        .getStats()
-        .then((stats) => {
-          stats.forEach((r) => {
-            if (r.type === 'transport' && r.selectedCandidatePairId) {
-              const pair = stats.get(r.selectedCandidatePairId)
-              if (pair)
-                this.path = [
-                  stats.get(pair.localCandidateId),
-                  stats.get(pair.remoteCandidateId),
-                ].some((c) => c?.candidateType === 'relay')
-                  ? 'TURN'
-                  : 'Direct'
-            }
-          })
-        })
-        .catch(ignore)
+    const links = Object.values(this.room.getPeers()).flatMap((p) =>
+      p.connection && (this.host || p.userId === this.admin) ? [p.connection] : [],
+    )
+    this.peerInterrupted = links.some(
+      (c) => c.connectionState === 'disconnected' || c.connectionState === 'failed',
+    )
+    void this.measureLinks(links, this.measure.at)
     this.ui.redraw()
+  }
+  private async measureLinks(links: RTCPeerConnection[], sample: number) {
+    // Inspect only local WebRTC stats. The host summarizes its viewer links;
+    // a viewer measures the host link, independent of other forwarding peers.
+    const reports = await Promise.all(
+      links.map(async (connection) => {
+        const stats = await connection.getStats().catch(() => undefined)
+        if (!stats) return
+        let pair
+        stats.forEach((report) => {
+          if (report.type === 'transport' && report.selectedCandidatePairId)
+            pair = stats.get(report.selectedCandidatePairId)
+        })
+        if (!pair) return
+        const selected: RTCIceCandidatePairStats = pair
+        const relay = [
+          stats.get(selected.localCandidateId),
+          stats.get(selected.remoteCandidateId),
+        ].some((c) => c?.candidateType === 'relay')
+        return { path: relay ? 'TURN' : 'Direct', rtt: selected.currentRoundTripTime }
+      }),
+    )
+    if (this.closed || sample !== this.measure.at) return
+    this.path = reports[0]?.path ?? '—'
+    const delays = reports.flatMap((r) => (num(r?.rtt) ? [r.rtt * 1000] : []))
+    this.peerRtt = delays.length ? Math.max(...delays) : null
   }
   private fail(why: string) {
     if (this.closed) return

@@ -285,9 +285,14 @@
           <div role="alert" id="warning" hidden></div>
           <details id="details">
             <summary>
-              <i data-lucide="activity"></i>Connection details<i data-lucide="chevron-down"></i>
+              <i data-lucide="activity"></i>Connection details
+              <span id="health" role="status" title="Connection health"></span>
+              <i data-lucide="chevron-down"></i>
             </summary>
-            <div id="method"></div>
+            <div id="connectionSummary">
+              <span id="method"></span>
+              <span id="healthReason"></span>
+            </div>
             <dl id="metrics"></dl>
             <label class="check" id="inRoomAssist"
               ><input type="checkbox" id="forwarding" checked />Help upload video to other
