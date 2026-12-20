@@ -38,11 +38,11 @@ jobs:
           turnserver -n --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
             --realm=watch.test --lt-cred-mech --user="viewer:$MAC_TURN_PASSWORD" \
             --cli-password="$cli_key" --pidfile="$RUNNER_TEMP/turn.pid" \
-            --no-cli --no-tls --no-dtls --no-tcp-relay --allow-loopback-peers \
+            --no-cli --no-tls --no-tcp-relay --allow-loopback-peers \
             --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=127.0.0.1 \
             --log-file=stdout > "$RUNNER_TEMP/turn.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           sleep 2
-          if ! kill -0 "$pid"; then tail -20 "$RUNNER_TEMP/turn.log"; exit 1; fi
+          if ! kill -0 "$pid"; then head -20 "$RUNNER_TEMP/turn.log"; exit 1; fi
           npm run e2e -- tests/safari.spec.mjs --grep "default AAC"
