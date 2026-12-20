@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test'
+import { existsSync } from 'node:fs'
 import { localRelay } from './relay.mjs'
 import { advancing, clip, delay, frame, inSync, live } from './browser.mjs'
 
@@ -37,6 +38,53 @@ async function probe(browser, scenario) {
     await Promise.all(contexts.map((c) => c.close()))
   }
 }
+
+test('Auto lowers the stream target on a constrained upload without resetting the timeline', async ({
+  browser,
+}) => {
+  test.skip(!existsSync('.tmp/long.mp4'), 'Generate the 1080p test source')
+  await probe(browser, async ({ h, a }) => {
+    await h.setInputFiles('input', '.tmp/long.mp4')
+    await h.waitForFunction(() => window.party.info)
+    await h.evaluate(() => {
+      const p = window.party,
+        wire = p.transfer.wire
+      p.setQuality({ mode: 'auto', height: 720, mbps: 2.5 })
+      // Pace actual media payloads below the initial rate. Timeline messages,
+      // feedback and decoding remain untouched.
+      p.transfer.wire = {
+        send: async (data, opts) => {
+          await new Promise((r) => setTimeout(r, (data.byteLength * 8) / 1900))
+          return wire.send(data, opts)
+        },
+      }
+    })
+    await h.click('button')
+    const gen = await h.evaluate(() => window.party.state.gen)
+    await h.waitForFunction(() => window.party?.streamInfo?.mbps < 2.5, null, { timeout: 26000 })
+    const reduced = await h.evaluate(() => {
+      const p = window.party
+      const latest = p.transfer.metas.get(p.last)
+      return { rate: p.streamInfo.mbps, start: latest.start, gen: p.state.gen }
+    })
+    expect(reduced.gen).toBe(gen)
+    expect(reduced.rate).toBeGreaterThanOrEqual(0.5)
+    await advancing(a, reduced.start + 5)
+    await inSync([h, a], 2.1)
+    const measured = await h.evaluate((start) => {
+      const periods = [...window.party.transfer.metas.values()].filter(
+        (m) => m.n && m.start >= start,
+      )
+      return (
+        periods.reduce((sum, m) => sum + 8 * m.size, 0) /
+        periods.reduce((sum, m) => sum + m.end - m.start, 0) /
+        1e6
+      )
+    }, reduced.start)
+    expect(measured).toBeLessThan(2.3)
+    console.log('Auto adjusted target, position and measured Mbps', reduced, measured)
+  })
+})
 
 test('bounded serving, no middle bytes, forged controls, corrupt, delayed, duplicate and stale data', async ({
   browser,

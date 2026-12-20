@@ -1,5 +1,5 @@
 import { createFile, DataStream, MP4BoxBuffer, type Movie, type Sample, type Track } from 'mp4box'
-import { BLOCK, digest, MAX_FRAGMENT, type Info, type Piece } from './protocol'
+import { piece, MAX_FRAGMENT, type Info } from './protocol'
 import type { openMatroska } from './matroska'
 
 const file = createFile(false)
@@ -116,20 +116,6 @@ async function open(blob: File, audioCodecs: string[]) {
   if (init.byteLength > 1024 * 1024) fail('Initialization data is too large.')
   const p = await piece(0, 0, 0, new Uint8Array(init))
   self.postMessage({ info, p }, { transfer: [p.bytes.buffer] })
-}
-
-async function piece(
-  n: number,
-  start: number,
-  end: number,
-  bytes: Uint8Array<ArrayBuffer>,
-): Promise<Piece> {
-  const hashes = await Promise.all(
-    Array.from({ length: Math.ceil(bytes.length / BLOCK) }, (_, i) =>
-      digest(bytes.subarray(i * BLOCK, (i + 1) * BLOCK)),
-    ),
-  )
-  return { bytes, meta: { n, start, end, size: bytes.length, hashes } }
 }
 
 // Build one moof/mdat pair per track. Read coalesced, indexed sample ranges

@@ -8,11 +8,30 @@
 
 The host can use Space to play or pause and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
 
+## Broadcast quality
+
+Choose a setting below the preview before pressing Play. Each new file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
+
+| Mode | Video sent to viewers |
+| --- | --- |
+| Original quality | Source resolution, frame rate and encoded data |
+| Auto | Up to 720p, starting at up to 2.5 Mbps and adjusting to viewer conditions |
+| 1080p | Up to 1920 × 1080 at a 5 Mbps target |
+| 720p | Up to 1280 × 720 at a 2.5 Mbps target |
+| 480p | Up to 854 × 480 at a 1 Mbps target |
+| Custom | Choose a resolution limit and 0.25–20 Mbps |
+
+The targets apply to video. The original audio adds to the total. **Connection details** shows the measured encoded stream rate including audio and packaging. Selecting a high target on a small file can increase the transfer size.
+
+The optional encoder uses WebCodecs on the host in a dedicated worker. It prefers hardware acceleration and can use software when available. It makes H.264 video at up to 30 fps, preserves aspect ratio and avoids upscaling. Transcoding uses extra processing power and can soften the image. If the encoder falls behind, playback can pause while it catches up. Choose a lower resolution or return to Original. An encoder failure returns the host to private preview without silently sending the original.
+
+In Auto, viewers report buffer, download rate and stalls to the host. Sustained pressure reduces the video target for upcoming fragments. A healthy buffer across the room allows gradual recovery. Changes can take time to reach the screen. If the only viewer has run out of playable data, the host can replace the outgoing queue at the lower bitrate while continuing local playback.
+
 ## Compatibility and privacy
 
 For the widest compatibility, use an ordinary MP4 or MKV with H.264/AVC and optional AAC-LC audio. Each participant's browser needs to support the video and audio codecs in a fragmented MP4 stream.
 
-**MKV** files are repackaged locally as you watch, preserving the encoded picture and sound. HEVC, VP9, AV1, Opus, FLAC and Dolby audio depend on device and browser support. The app uses one video track and automatically picks a compatible audio track, preferring AAC or Opus. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
+In **Original quality**, MKV files are repackaged locally as you watch, preserving the encoded picture and sound. HEVC, VP9, AV1, Opus, FLAC and Dolby audio depend on device and browser support. The app uses one video track and automatically picks a compatible audio track, preferring AAC or Opus. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
 
 If a movie has compatible video but unsupported audio, you can convert just the audio locally with FFmpeg.
 
@@ -35,7 +54,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 - The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
 - The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Keyframes, bitrate and an 80 MiB encoded cache limit constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
-- **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. The host waits up to 4.2 seconds for guests before scheduling playback. Each guest can finish buffering independently.
+- **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
 - Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
 
 ## Development and verification
@@ -65,7 +84,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|MKV streaming|delayed mobile"
+npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality"
 Remove-Item Env:LIVE_URL
 ```
 
@@ -77,5 +96,6 @@ Push to `master` or manually run **Publish Watch Party** to build from the lockf
 2. Play the counter clip with sound. Seek to 1m20s, add a second viewer and pause. Compare the visible frame numbers and the audio cues after resume.
 3. Seek back to 0m12s. Watch for a minute and check drift, buffer, **From viewers**, **Forwarded** and **Peer bytes appended** on both viewers. Close one viewer during a transfer and check that playback continues.
 4. With the long fixture, pause until media uploads settle. Seek near the end and join late. Check the current buffer and sent range. Test forwarding off, file replacement, stopping, reconnecting and ending the room. Record device, browser, ICE path and stalls without saving the link.
+5. Try 720p, then switch back to Original. Check the viewer's stream resolution, audio and playback time after each change. If the buffer keeps shrinking, try Auto or 480p.
 
-The local suite also simulates a late join on a touch viewport with 45 ms of added delay each way using the long fixture. It checks uninterrupted playback, chat delivery and tolerance of a 1.5-second offset. Separate tests remove buffered media and interrupt video delivery while the host clock keeps running. These simulations complement physical phone tests. If the buffer keeps shrinking on a real connection, compare the sustained download rate with the movie's bitrate. A lower-bitrate source may be necessary.
+The local suite also simulates a late join on a touch viewport with 45 ms of added delay each way using the long fixture. It checks uninterrupted playback, chat delivery and tolerance of a 1.5-second offset. Separate tests constrain upload bandwidth, remove buffered media and interrupt video delivery while the host clock keeps running. These simulations complement physical phone tests.

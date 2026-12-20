@@ -1,0 +1,87 @@
+import type { Info, Piece } from './protocol'
+import { AutoRate, streamProfile, type Quality } from './quality'
+import { supportedAudio } from './player'
+
+type Encoded = { init?: Piece; p: Piece; mbps: number }
+export class Transcoder {
+  readonly profile: Info
+  readonly auto?: AutoRate
+  private worker?: Worker
+  private pending = 0
+  private software = false
+  private initialized = false
+  private bytes = 0
+  private seconds = 0
+
+  constructor(
+    private file: File,
+    source: Info,
+    quality: Quality,
+    private ready: (init: Piece | undefined, fragment: Piece) => void,
+    private fail: (why: string) => void,
+    learned?: AutoRate,
+  ) {
+    this.profile = streamProfile(source, quality)
+    if (quality.mode === 'auto') {
+      this.auto = learned ?? new AutoRate(this.profile.mbps)
+      this.profile.mbps = this.auto.rate
+      this.profile.adaptive = true
+    }
+  }
+  get average() {
+    return this.seconds ? (this.bytes * 8) / this.seconds / 1e6 : 0
+  }
+
+  request(t: number) {
+    if (this.pending) {
+      if (performance.now() - this.pending > 15000)
+        this.fail('Encoding timed out. Try a smaller preset or Original.')
+      return
+    }
+    this.pending = performance.now()
+    const mbps = this.auto?.update(this.pending) ?? this.profile.mbps
+    if (this.worker) {
+      this.worker.postMessage({ mbps })
+      return
+    }
+    const w = (this.worker = new Worker(new URL('./encode.worker.ts', import.meta.url), {
+      type: 'module',
+    }))
+    const failure = (reason: string) => {
+      if (w !== this.worker) return
+      this.close()
+      // A successful capability query does not guarantee a free hardware session.
+      if (!this.initialized && !this.software) {
+        this.software = true
+        this.request(t)
+      } else this.fail(reason)
+    }
+    w.onerror = () => failure('Could not start the encoder. Choose Original.')
+    w.onmessage = ({ data }: { data: Encoded | { error: string } }) => {
+      if (w !== this.worker) return
+      if ('error' in data) {
+        failure(data.error)
+        return
+      }
+      this.pending = 0
+      this.initialized = true
+      this.profile.mbps = data.mbps
+      this.bytes += data.p.meta.size
+      this.seconds += data.p.meta.end - data.p.meta.start
+      this.ready(data.init, data.p)
+    }
+    w.postMessage({
+      file: this.file,
+      profile: this.profile,
+      t,
+      mbps,
+      software: this.software,
+      audioCodecs: supportedAudio(),
+    })
+  }
+  close() {
+    this.worker?.terminate()
+    this.worker = undefined
+    this.pending = 0
+  }
+}

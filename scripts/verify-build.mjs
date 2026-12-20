@@ -25,6 +25,7 @@ for (const ext of ['.js', '.css', '.svg', '.woff2', '.webp']) {
   if (!assets.some((name) => name.endsWith(ext))) throw new Error('Missing ' + ext)
 }
 if (!assets.some((name) => name.startsWith('pack.worker-'))) throw new Error('Missing worker')
+if (!assets.some((name) => name.startsWith('encode.worker-'))) throw new Error('Missing encoder')
 if (!assets.some((name) => name.startsWith('matroska-'))) throw new Error('Missing Matroska module')
 for (const file of readdirSync('dist', { recursive: true })) {
   const name = file.replaceAll('\\', '/')

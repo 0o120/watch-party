@@ -51,6 +51,7 @@ export type Info = {
   height: number
   fps: number
   mbps: number
+  adaptive?: boolean
 }
 export type Meta = { n: number; start: number; end: number; size: number; hashes: string[] }
 export type Piece = { meta: Meta; bytes: Uint8Array<ArrayBuffer> }
@@ -119,6 +120,7 @@ export function validState(s: unknown): s is Snapshot {
     num(i.width, 16384) &&
     num(i.height, 16384) &&
     num(i.fps, 1000) &&
+    (i.adaptive === undefined || typeof i.adaptive === 'boolean') &&
     num(i.mbps, 10000)
   )
 }
@@ -262,4 +264,18 @@ export function adjust(error: number, correcting: boolean) {
   return Math.abs(error) < (correcting ? 0.035 : 0.08)
     ? 1
     : 1 + Math.sign(error) * Math.min(0.03, Math.abs(error) * 0.25)
+}
+
+export async function piece(
+  n: number,
+  start: number,
+  end: number,
+  bytes: Uint8Array<ArrayBuffer>,
+): Promise<Piece> {
+  const hashes = await Promise.all(
+    Array.from({ length: Math.ceil(bytes.length / BLOCK) }, (_, i) =>
+      digest(bytes.subarray(i * BLOCK, (i + 1) * BLOCK)),
+    ),
+  )
+  return { bytes, meta: { n, start, end, size: bytes.length, hashes } }
 }

@@ -30,6 +30,8 @@ import {
 } from './protocol'
 import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
 import { Transfer } from './transfer'
+import { original, type AutoRate, type Quality } from './quality'
+import { Transcoder } from './transcoder'
 
 const now = () => performance.now()
 const ignore = () => {}
@@ -61,6 +63,19 @@ export class Party {
   private limits = new Map<string, number[]>()
   private objectUrl = ''
   private worker?: Worker
+  private sourceFile?: File
+  private encoder?: Transcoder
+  private localParts = new Map<number, Piece>()
+  private localGen = 0
+  private lastHealth = 0
+  private encodingHold = false
+  quality = original
+  get streamInfo() {
+    return this.encoder?.profile ?? this.info
+  }
+  get encodedMbps() {
+    return this.encoder?.average ?? 0
+  }
   private init?: Piece
   private media = ''
   private gen = 0
@@ -197,9 +212,11 @@ export class Party {
       this.transfer.leave(userId)
       this.ready.delete(userId)
       this.requestedLead.delete(userId)
+      this.encoder?.auto?.leave(userId)
       this.limits.delete(userId)
       this.limits.delete('all' + userId)
       this.limits.delete('ask' + userId)
+      this.limits.delete('health' + userId)
       if (userId === this.admin && !this.host) this.lost()
       if (this.host) this.send()
       this.ui.redraw()
@@ -339,6 +356,42 @@ export class Party {
       })
     }
     if (this.host) {
+      if (
+        data.type === 'health' &&
+        person &&
+        this.encoder?.auto &&
+        data.gen === this.gen &&
+        data.media === this.media &&
+        num(data.buffer, 60) &&
+        num(data.download, 10000) &&
+        typeof data.stalled === 'boolean' &&
+        !this.limited('health' + user, 1, 1500)
+      ) {
+        const auto = this.encoder.auto
+        auto.report(user, now(), data.buffer, data.download, data.stalled)
+        const before = auto.rate
+        const after = auto.update(now())
+        // When the only guest has no playable data, draining the old,
+        // oversized queue first can leave them chasing the timeline forever.
+        // Rebuild just the outgoing stream. The host keeps playing locally.
+        if (
+          after < before &&
+          this.people.size === 2 &&
+          this.mode === 'playing' &&
+          data.stalled &&
+          data.buffer < 0.1 &&
+          this.info &&
+          this.position < this.info.duration - 3
+        ) {
+          this.encoder.close()
+          this.transfer.clear()
+          this.gen++
+          this.last = 0
+          this.openEncoder(auto)
+          this.send()
+          this.fill()
+        }
+      }
       if (data.type === 'ping' && num(data.a)) {
         const b = now()
         this.msg({ type: 'pong', a: data.a, b, c: now() }, user)
@@ -455,6 +508,7 @@ export class Party {
       this.generationError = false
       this.info = s.info ?? undefined
       this.generationStart = now()
+      this.lastHealth = 0
       if (s.info) {
         try {
           this.reader = new Reader(this.video, s.info, (m) => this.fail(m))
@@ -463,6 +517,7 @@ export class Party {
         }
       }
     }
+    if (this.info && s.info?.adaptive) this.info.mbps = s.info.mbps
     this.follow(paused)
   }
   private follow(force = false) {
@@ -491,6 +546,26 @@ export class Party {
     this.follower.align(t, playing, s.rate, this.startGoal, force)
     const buffer = bufferAt(this.video, t)
     if (
+      s.info.adaptive &&
+      (playing || s.mode === 'preparing') &&
+      !this.follower.blocked &&
+      now() - this.lastHealth > 1800 &&
+      now() - this.generationStart > 1750
+    ) {
+      this.lastHealth = now()
+      this.msg(
+        {
+          type: 'health',
+          media: s.media,
+          gen: s.gen,
+          buffer,
+          download: this.down,
+          stalled: playing && (this.follower.buffering || this.video.readyState < 3),
+        },
+        this.admin,
+      )
+    }
+    if (
       s.mode === 'preparing' &&
       now() - this.readyAt > 400 &&
       buffer > 0 &&
@@ -506,7 +581,8 @@ export class Party {
     if (playable < 0.05 && now() - this.lastRequest > 2000) this.ask()
     if (playable < 0.05 && !this.lagSince) this.lagSince = now()
     if (playable >= 0.05 || s.mode === 'finished') this.lagSince = 0
-    if (this.lagSince && now() - Math.max(this.lagSince, this.generationStart) > 18000)
+    const grace = s.info.adaptive && this.down > 0 ? 35000 : 18000
+    if (this.lagSince && now() - Math.max(this.lagSince, this.generationStart) > grace)
       this.fail('No playable data arrived. Rejoin or ask the host to try a lower bitrate.')
   }
   sync() {
@@ -533,7 +609,7 @@ export class Party {
       at: now(),
       go: this.go,
       rate: this.video.playbackRate,
-      info: this.media ? this.info! : null,
+      info: this.media ? this.streamInfo! : null,
       seeds,
       first,
       last: this.last,
@@ -546,6 +622,7 @@ export class Party {
   select(file: File) {
     if (!this.host || this.closed) return
     this.stop()
+    this.sourceFile = file
     this.loading = true
     this.loadingSince = now()
     this.error = ''
@@ -615,16 +692,69 @@ export class Party {
         this.ui.redraw()
       } else if (data.generation === this.gen && data.p && !this.media && this.reader) {
         this.preview = data.p
-      } else if (data.generation === this.gen && data.p && this.media) {
-        const m = data.p.meta
-        this.last = m.n
-        this.send()
-        if (!this.transfer.add(data.p) && m.end > this.target)
-          this.fail('This video exceeds the active buffer limit. ' + conversion)
-        else if (m.end < this.target + this.lead) this.fill()
+      } else if (data.generation === this.localGen && data.p && this.media) {
+        if (this.encoder) {
+          // Original MKV fragments go exclusively to the host's local player.
+          if (this.reader) this.localParts.set(data.p.meta.n, data.p)
+        } else this.publish(data.p)
       }
     }
     w.postMessage({ file, audioCodecs: supportedAudio() })
+    this.ui.redraw()
+  }
+  private publish(p: Piece) {
+    const m = p.meta
+    this.last = m.n
+    this.send()
+    if (!this.transfer.add(p) && m.end > this.target)
+      this.fail('This video exceeds the active buffer limit. ' + conversion)
+    else if (m.end < this.target + this.lead) this.fill()
+  }
+  setQuality(choice: Quality) {
+    if (!this.host || !this.info || this.loading || this.closed) return
+    this.quality = choice
+    this.notice = ''
+    if (this.active) {
+      const t = this.position
+      const playing = this.mode !== 'paused' && this.mode !== 'finished'
+      this.mode = 'paused'
+      this.video.pause()
+      this.reset(playing, t)
+    }
+    this.ui.redraw()
+  }
+  private cancelEncoding() {
+    this.encoder?.close()
+    this.encoder = undefined
+    this.localParts.clear()
+    this.encodingHold = false
+  }
+  private openEncoder(learned?: AutoRate) {
+    this.encoder = new Transcoder(
+      this.sourceFile!,
+      this.info!,
+      this.quality,
+      (init, p) => {
+        if (init) this.transfer.add(init)
+        this.publish(p)
+      },
+      (reason) => this.encodingFailed(reason),
+      learned,
+    )
+  }
+  private encodingFailed(reason: string) {
+    const t = this.position
+    this.cancelEncoding()
+    this.mode = 'idle'
+    this.media = ''
+    this.gen++
+    this.last = 0
+    this.go = 0
+    this.video.pause()
+    this.transfer.clear()
+    this.notice = reason
+    this.send()
+    this.seek(t)
     this.ui.redraw()
   }
   // MKV hosts use the same fragmented stream as guests, even when the
@@ -649,6 +779,18 @@ export class Party {
         (m) => (m.n ? local.bytes : init.bytes),
         ignore,
       )
+    } else if (this.media && this.encoder) {
+      // Keep at most a few seconds of the original MKV for local playback.
+      for (const [n, part] of this.localParts) {
+        if (n && part.meta.end < this.position - 2) this.localParts.delete(n)
+      }
+      const local = this.localParts
+      void this.reader.feed(
+        this.position,
+        new Map([...local].map(([n, p]) => [n, p.meta])),
+        (m) => local.get(m.n)?.bytes,
+        ignore,
+      )
     } else if (this.media) {
       void this.reader.feed(
         this.position,
@@ -668,15 +810,28 @@ export class Party {
     }
   }
   private get lead() {
+    // Let Auto see actual delivery during startup before encoding a long
+    // queue at a bitrate a slow viewer might never be able to sustain.
+    if (this.encoder?.auto && (this.mode === 'preparing' || this.people.size === 1)) return 8
     // Keep the existing repair allowance and room for one unusually large
     // fragment. The hard byte check in fill also handles bitrate peaks.
     const requested = Math.max(15, ...this.requestedLead.values())
-    const rate = this.info?.mbps ?? 0
+    const rate = this.streamInfo?.mbps ?? 0
     const capacity = rate > 0 ? Math.floor(((MAX_CACHE - MAX_FRAGMENT) * 8) / (rate * 1e6)) - 8 : 24
     return Math.min(requested, Math.max(10, capacity))
   }
   private fill() {
-    if (!this.worker || !this.media || this.transfer.size > MAX_CACHE - MAX_FRAGMENT) return
+    if (!this.worker || !this.media) return
+    this.lastFill = now()
+    if (this.encoder && this.reader) {
+      const parts = [...this.localParts.values()]
+      if (
+        (parts.at(-1)?.meta.end ?? 0) < this.position + 4 &&
+        parts.reduce((sum, p) => sum + p.meta.size, 0) < MAX_CACHE - MAX_FRAGMENT
+      )
+        this.worker.postMessage({ t: this.position, generation: this.localGen, lead: 4 })
+    }
+    if (this.transfer.size > MAX_CACHE - MAX_FRAGMENT) return
     const last = this.transfer.metas.get(this.last)
     if (
       this.last &&
@@ -685,7 +840,10 @@ export class Party {
       (last.end >= this.info.duration || last.end >= this.position + this.lead)
     )
       return
-    this.lastFill = now()
+    if (this.encoder) {
+      this.encoder.request(this.position)
+      return
+    }
     this.worker.postMessage({
       t: this.position,
       generation: this.gen,
@@ -694,6 +852,9 @@ export class Party {
   }
   private reset(playing: boolean, t = this.position) {
     this.gen++
+    this.localGen = this.gen
+    const learned = this.encoder?.auto
+    this.cancelEncoding()
     this.transfer.clear()
     this.preview = undefined
     if (this.reader) this.openLocal(t)
@@ -703,14 +864,19 @@ export class Party {
     this.ready.clear()
     this.requestedLead.clear()
     this.mode = playing ? 'preparing' : 'paused'
+    if (this.quality.mode !== 'original') {
+      this.openEncoder(learned)
+      if (this.reader) this.localParts.set(0, this.init!)
+    }
     this.send()
-    this.transfer.add(this.init!)
+    if (!this.encoder) this.transfer.add(this.init!)
     this.fill()
   }
   toggle() {
     if (!this.host || !this.info || !this.init || this.loading) return
     if (['playing', 'scheduled', 'preparing', 'buffering'].includes(this.mode)) {
       this.mode = 'paused'
+      this.encodingHold = false
       this.video.pause()
       // The last painted playback frame can lead currentTime by a frame.
       // Use the same accurate presentation-time seek as the other players.
@@ -719,6 +885,7 @@ export class Party {
       this.go = 0
       this.send()
     } else if (!this.media || this.mode === 'finished') {
+      this.notice = ''
       const start = this.mode === 'finished' ? 0 : this.position
       if (this.mode === 'finished' && !this.reader) this.video.currentTime = 0
       this.media = token()
@@ -756,6 +923,25 @@ export class Party {
     if (this.state) this.transfer.state(this.state, this.target, 0)
     if (time - this.lastFill > 420) this.fill()
     this.transfer.pump()
+    const until = this.transfer.metas.get(this.last)?.end ?? 0
+    const complete = until >= (this.info?.duration ?? Infinity) - 0.001
+    // Hold the room clock if the device cannot encode fast enough, rather
+    // than letting guests chase frames the host hasn't produced yet.
+    if (
+      this.encoder &&
+      this.last > 1 &&
+      this.mode === 'playing' &&
+      !complete &&
+      until - this.position < 0.5
+    ) {
+      this.encodingHold = true
+      this.mode = 'preparing'
+      this.preparing = time
+      this.ready.clear()
+      this.video.pause()
+      this.notice = 'Encoder is catching up. Try a smaller resolution if this repeats.'
+      this.send()
+    }
     if (this.mode !== 'paused' && time - this.lastIndex >= 5000) {
       this.lastIndex = time
       this.transfer.announce()
@@ -764,14 +950,26 @@ export class Party {
       const waited = time - this.preparing
       if (
         this.last &&
+        (!this.encoder ||
+          complete ||
+          until - this.position >= Math.min(4, this.info!.duration - this.position - 0.1)) &&
         this.pendingStart === undefined &&
         !this.video.seeking &&
-        ((this.ready.size >= this.people.size - 1 && waited > 180) || waited > 4200)
+        ((this.ready.size >= this.people.size - 1 && waited > 180) ||
+          waited > (this.encoder?.auto && !this.ready.size ? 8500 : 4200))
       ) {
         this.go = time + (this.people.size > 1 ? 480 : 120)
         this.mode = 'scheduled'
+        if (this.encodingHold) {
+          this.encodingHold = false
+          this.notice = ''
+        }
         this.send()
-      } else if (waited > 15000) this.fail('Video preparation timed out. ' + conversion)
+      } else if (waited > 15000) {
+        if (this.encoder)
+          this.encodingFailed('Encoding timed out. Choose a smaller preset or Original.')
+        else this.fail('Video preparation timed out. ' + conversion)
+      }
     }
     if (this.mode === 'scheduled' && time >= this.go && !this.joining) {
       this.joining = true
@@ -863,6 +1061,9 @@ export class Party {
     this.ui.redraw()
   }
   stop() {
+    this.cancelEncoding()
+    this.sourceFile = undefined
+    this.quality = original
     this.requestedLead.clear()
     this.media = ''
     this.mode = 'idle'

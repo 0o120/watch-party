@@ -31,6 +31,7 @@ import {
   X,
 } from 'lucide'
 import { Party, type Line, type Options } from './party'
+import { quality, streamProfile, type Quality } from './quality'
 import { bufferAt, clean, readInvite } from './protocol'
 import './style.css'
 
@@ -310,7 +311,7 @@ function setupMediaSession(p: Party) {
     try {
       navigator.mediaSession.setActionHandler(action, (ev) => {
         if (party !== p || !p.host || !p.active) return
-        if ((action === 'play' && v.paused) || (action === 'pause' && !v.paused)) p.toggle()
+        if ((action === 'play' && v.paused) || (action === 'pause' && !v.paused)) togglePlayback()
         if (action === 'seekto' && ev.seekTime !== undefined) p.seek(ev.seekTime)
         if (action === 'seekforward' || action === 'seekbackward')
           p.seek(v.currentTime + (action === 'seekforward' ? 10 : -10))
@@ -340,7 +341,80 @@ stage.ondrop = (e) => {
   if (file && party?.host) party.select(file)
 }
 $('stop').onclick = () => party?.stop()
-$('bigPlay').onclick = $('play').onclick = () => party?.toggle()
+const selector = $<HTMLSelectElement>('qualityMode')
+const resolution = $<HTMLSelectElement>('qualitySize')
+const bitrate = field('qualityRate')
+const canEncode = typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined'
+for (const option of selector.options) if (option.value !== 'original') option.disabled = !canEncode
+let previousFile: Party['info']
+function selection(): Quality | undefined {
+  if (selector.value === 'custom' && !bitrate.validity.valid) return
+  return quality(selector.value, +resolution.value, bitrate.valueAsNumber)
+}
+function editQuality() {
+  const next = selection()
+  if (party?.host && !party.active && next) party.setQuality(next)
+  render()
+}
+selector.onchange = resolution.onchange = bitrate.oninput = editQuality
+$('applyQuality').onclick = () => {
+  const next = selection()
+  if (next) party?.setQuality(next)
+  else bitrate.reportValidity()
+}
+function renderQuality(p: Party) {
+  const info = p.info!
+  if (previousFile !== info) {
+    previousFile = info
+    selector.value = p.quality.mode
+    resolution.value = '720'
+    bitrate.value = '2.5'
+  }
+  const custom = selector.value === 'custom'
+  show('customQuality', custom)
+  const next = selection()
+  const changed =
+    next &&
+    (next.mode !== p.quality.mode ||
+      next.height !== p.quality.height ||
+      next.mbps !== p.quality.mbps)
+  show('applyQuality', p.active && !!changed)
+  const invalid = !next
+  for (const id of ['play', 'bigPlay']) $<HTMLButtonElement>(id).disabled = invalid && !p.active
+  const target = p.active ? p.streamInfo! : streamProfile(info, next ?? p.quality)
+  const rate = target.mbps + ' Mbps'
+  const prefix = target.width + ' × ' + target.height + ' · '
+  let hint = 'Viewers receive the source video and audio at full quality.'
+  if (!canEncode)
+    hint =
+      'Original quality is available. Lower bitrates require a browser with WebCodecs encoding support.'
+  else if (!next) hint = 'Enter a bitrate from 0.25 to 20 Mbps.'
+  else if (p.active && changed)
+    hint = 'Applying a change briefly pauses the room to refill the buffer.'
+  else if (p.quality.mode === 'auto')
+    hint =
+      prefix +
+      rate +
+      (p.active ? ' now' : ' initially') +
+      ' · Adjusts to viewer buffering. Your local video stays at full quality.'
+  else if (p.quality.mode !== 'original')
+    hint =
+      prefix +
+      rate +
+      ' video target, plus original audio. ' +
+      (target.mbps >= info.mbps
+        ? 'This may use more bandwidth than Original.'
+        : 'You keep full quality.')
+  text('qualityHint', hint)
+}
+function togglePlayback() {
+  if (party?.host && party.info && !party.active && !selection()) {
+    bitrate.reportValidity()
+    return
+  }
+  party?.toggle()
+}
+$('bigPlay').onclick = $('play').onclick = togglePlayback
 $('restart').onclick = () => party?.seek(0)
 $('rewind').onclick = () => party?.seek(v.currentTime - 10)
 $('forward').onclick = () => party?.seek(v.currentTime + 10)
@@ -389,12 +463,12 @@ document.addEventListener('keydown', (e) => {
     e.ctrlKey ||
     e.altKey ||
     e.metaKey ||
-    (e.target as HTMLElement)?.closest('input,textarea,button,summary,[contenteditable]')
+    (e.target as HTMLElement)?.closest('input,select,textarea,button,summary,[contenteditable]')
   )
     return
   if (e.key === ' ' && party.host) {
     e.preventDefault()
-    party.toggle()
+    togglePlayback()
   }
   if (e.key === 'ArrowLeft' && party.host) party.seek(v.currentTime - 10)
   if (e.key === 'ArrowRight' && party.host) party.seek(v.currentTime + 10)
@@ -497,6 +571,9 @@ function diagnostics(p: Party, buffer: number) {
   const viewers = p.people.size - Number(p.people.has(p.admin))
   const drift = p.follower.drift
   const measures: Record<string, string> = {
+    'Stream resolution':
+      p.active && p.streamInfo ? p.streamInfo.width + ' × ' + p.streamInfo.height : '—',
+    'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
     Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
     'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
     Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
@@ -578,6 +655,8 @@ function render() {
   show('editor', p.host && !!info)
   show('stop', p.active)
   show('spec', p.host && !!info)
+  show('quality', p.host && !!info)
+  if (p.host && info) renderQuality(p)
   if (info) {
     text(
       'spec',
@@ -598,7 +677,9 @@ function render() {
         : p.mode === 'finished'
           ? 'Ended'
           : p.mode === 'preparing' || p.mode === 'scheduled'
-            ? 'Preparing…'
+            ? p.host && p.quality.mode !== 'original'
+              ? 'Encoding…'
+              : 'Preparing…'
             : p.mode === 'buffering' ||
                 (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
               ? 'Buffering…'

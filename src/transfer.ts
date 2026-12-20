@@ -430,7 +430,10 @@ export class Transfer {
       if (
         !p ||
         !m ||
-        time - r.at > (r.from === this.admin ? 3500 : Math.min(1700, Math.max(550, p.rtt * 4))) ||
+        time - r.at >
+          (r.from === this.admin
+            ? Math.min(14000, Math.max(3500, p.rtt * 3))
+            : Math.min(1700, Math.max(550, p.rtt * 4))) ||
         (r.from !== this.admin &&
           s.mode === 'playing' &&
           m.start < this.t + 0.65 &&
@@ -474,7 +477,9 @@ export class Transfer {
             continue
         }
         const peer = this.peers.get(from)!
-        if (peer.pending >= PIPELINE) continue
+        // Avoid repeatedly timing out the back of a deep queue on a slow
+        // link. A few outstanding blocks still keep the data channel busy.
+        if (peer.pending >= (peer.rtt > 1200 ? 4 : PIPELINE)) continue
         peer.pending++
         if (tries) this.retries++
         this.tries.set(id, tries + 1)

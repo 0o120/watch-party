@@ -17,7 +17,7 @@ const TAIL = 0.5
 const LIMIT = 'MKV keyframe group too large. Use shorter keyframe intervals.'
 const EPSILON = 1e-6
 
-function join(parts: Uint8Array[], max: number) {
+export function join(parts: Uint8Array[], max: number) {
   const size = parts.reduce((total, p) => total + p.length, 0)
   if (!size || size > max) throw new Error('Invalid or oversized MKV fragment.')
   const bytes = new Uint8Array(size)
@@ -29,10 +29,12 @@ function join(parts: Uint8Array[], max: number) {
   return bytes
 }
 
-async function findAudio(input: Input, supported: string[]) {
-  const tracks = await input.getAudioTracks()
+export async function findAudio(input: Input, supported: string[], firstOnly = false) {
+  const all = await input.getAudioTracks()
+  // Match the MP4Box path's choice of the first audio stream.
+  const tracks = firstOnly ? all.slice(0, 1) : all
   if (!tracks.length) return
-  const primary = await input.getPrimaryAudioTrack()
+  const primary = firstOnly ? tracks[0] : await input.getPrimaryAudioTrack()
   const names = new Set<string>()
   const ordered = primary ? [primary, ...tracks.filter((t) => t !== primary)] : tracks
   let fallback
