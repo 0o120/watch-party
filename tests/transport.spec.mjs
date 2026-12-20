@@ -98,7 +98,18 @@ test('bounded serving, no middle bytes, forged controls, corrupt, delayed, dupli
       x.wire = {
         send: async (data, opts) => {
           const { key, id } = opts.metadata
-          window.sent.push([Number(id.split('-')[0]), key.split('.')[1]])
+          const n = Number(id.split('-')[0])
+          const m = x.metas.get(n)
+          if (n && m)
+            window.sent.push({
+              n,
+              start: m.start,
+              end: m.end,
+              time: window.party.position,
+              lead: window.party.lead,
+              current: key === x.key,
+              generation: window.party.state.gen,
+            })
           if (first && id !== '0-0') {
             first = false
             const corrupt = data.slice()
@@ -161,6 +172,8 @@ test('bounded serving, no middle bytes, forged controls, corrupt, delayed, dupli
       () =>
         Math.abs(window.party.video.currentTime - 88) < 0.05 && window.party.video.readyState >= 2,
     )
+    // Inspect real sends before intentionally injecting an obsolete block.
+    const sent = await h.evaluate(() => window.sent)
     await h.evaluate(async (old) => {
       const p = window.party,
         x = p.transfer
@@ -171,15 +184,34 @@ test('bounded serving, no middle bytes, forged controls, corrupt, delayed, dupli
         })
         .catch(() => {})
     }, first.key)
-    const actual = await h.evaluate(() => [...new Set(window.sent.map((i) => i[0]))])
+    const actual = [...new Set(sent.map((s) => s.n))]
     console.log(
       'Sent segment IDs, refusals, corruptions and retries',
       actual,
+      'observed leads',
+      [...new Set(sent.map((s) => s.lead))],
       refused + 4,
       first.corrupt,
       first.retries,
     )
-    expect(actual.every((n) => n <= 10 || (n >= 45 && n <= 53))).toBeTruthy()
+    // The starting window can grow from 15 s to 21 or 24 s. Check the
+    // per-send window and generation rather than assuming a fixed clip ID.
+    const initial = Number(first.key.split('.')[1])
+    expect(actual).toContain(1)
+    expect(actual).toContain(45)
+    expect(
+      sent.filter(
+        (s) =>
+          !s.current ||
+          ![15, 21, 24].includes(s.lead) ||
+          s.start >= s.time + s.lead ||
+          s.end <= s.time - 10 ||
+          s.end > s.time + 30 ||
+          (s.generation === initial
+            ? s.time >= 4
+            : s.generation !== initial + 1 || s.start < 88 || s.time !== 88),
+      ),
+    ).toEqual([])
     expect(await a.evaluate(() => window.party.transfer.corrupt)).toBe(1)
     for (const t of [40, 1, 105, 32, 67, 6]) {
       await h.evaluate((t) => window.party.seek(t), t)
@@ -256,7 +288,9 @@ test('repairs a browser-evicted range from verified cache without downloading ag
         const p = window.party
         return (
           p.video.buffered.length &&
-          p.video.buffered.end(0) > 14 &&
+          // A gap between arriving segments can briefly leave zero requests.
+          // Wait for the entire paused window before checking byte counts.
+          p.video.buffered.end(0) >= Math.min(p.info.duration, p.target + p.lastLead) - 0.01 &&
           !p.reader.working &&
           !p.transfer.requests.size
         )

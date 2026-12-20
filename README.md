@@ -8,6 +8,12 @@
 
 The host can use Space to play or pause and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
 
+## Chat on phones
+
+Tap the message field to type. When the on-screen keyboard opens, the typing bar follows its top edge and the chat stays in place. On small screens, the video fits above the bar. Tap the down arrow to dismiss the keyboard and keep the draft, or use Send to post a message. The people button beside Chat opens the participant list.
+
+The typing bar uses the browser's keyboard bounds when available and the visible viewport otherwise. The input stays mounted to preserve focus, emoji insertion and text selection. A keyboard that reports neither its position nor a change in visible space can still cover a field.
+
 ## Broadcast quality
 
 Choose a setting below the preview before pressing Play. Each new file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
@@ -102,7 +108,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|phone chat|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 
@@ -117,5 +123,6 @@ The HDR fixture script requires FFmpeg with libx265 and libvpx-vp9. It creates 1
 3. Seek back to 0m12s. Watch for a minute and check drift, buffer, **From viewers**, **Forwarded** and **Peer bytes appended** on both viewers. Close one viewer during a transfer and check that playback continues.
 4. With the long fixture, pause until media uploads settle. Seek near the end and join late. Check the current buffer and sent range. Test forwarding off, file replacement, stopping, reconnecting and ending the room. Record device, browser, ICE path and stalls without saving the link.
 5. Try 720p, then switch back to Original. Check the viewer's stream resolution, audio and playback time after each change. If the buffer keeps shrinking, try Auto or 480p.
+6. While the video plays on a phone, type a long message, insert an emoji, hide the keyboard and reopen it. Check the draft and chat position, then send. Repeat with the phone rotated.
 
 The local suite also simulates a late join on a touch viewport with 45 ms of added delay each way using the long fixture. It checks uninterrupted playback, chat delivery and tolerance of a 1.5-second offset. Separate tests constrain upload bandwidth, remove buffered media and interrupt video delivery while the host clock keeps running. These simulations complement physical phone tests.

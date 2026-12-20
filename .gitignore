@@ -9,6 +9,7 @@ dist/
 .env*
 WATCH_PARTY*
 .tmp/
+.codex-attachments/
 test-results/
 playwright-report/
 coverage/

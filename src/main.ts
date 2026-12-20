@@ -35,6 +35,7 @@ import { Party, type Line, type Options } from './party'
 import { quality, streamProfile, type Quality } from './quality'
 import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
+import { composer } from './composer'
 import { bufferAt, clean, readInvite } from './protocol'
 import './style.css'
 
@@ -119,6 +120,7 @@ const mediaKeys = [
   'stop',
 ] as const
 const messages = $('messages')
+const draft = composer($<HTMLTextAreaElement>('message'), (value) => party?.chat(value) ?? false)
 function panel(id: string, heading: string) {
   for (const child of dlg.querySelectorAll('section')) child.hidden = child.id !== id
   text('heading', heading)
@@ -266,7 +268,7 @@ function leave(reason = '', keep = false) {
   peopleKey = ''
   risk = lastBuffer = unread = 0
   scrolled = seeking = false
-  field('message').value = ''
+  draft.clear()
   field('file').value = ''
   show('picker', false)
   show('unread', false)
@@ -523,6 +525,10 @@ function chatToggle(collapse: boolean) {
   $('chatTitle').setAttribute('aria-expanded', String(!collapse))
   show('chatBody', !collapse)
   $('side').classList.toggle('collapsed', collapse)
+  if (collapse) {
+    $('message').blur()
+    show('picker', false)
+  }
   if (!collapse && !scrolled) bottom()
 }
 $('chatTitle').onclick = () => chatToggle(!closedChat)
@@ -531,20 +537,31 @@ messages.onscroll = () => {
   scrolled = messages.scrollHeight - messages.clientHeight - messages.scrollTop > 24
   if (!scrolled && !closedChat) resetUnread()
 }
+new ResizeObserver(() => {
+  if (!closedChat && !scrolled && messages.clientHeight) bottom()
+}).observe(messages)
 function addLine(line: Line) {
   if (!party) return
-  show('empty', false)
   const el = tag('div', '', line.name ? 'line' : 'event')
+  if (line.name || messages.childElementCount >= 2) show('empty', false)
   if (line.name) {
+    el.classList.toggle('mine', !!line.mine)
+    el.classList.toggle('from-host', !!line.host)
+    const avatar = tag('span', Array.from(line.name)[0].toUpperCase(), 'avatar')
+    avatar.setAttribute('aria-hidden', 'true')
     const row = tag('div', '', 'byline')
-    row.append(tag('b', line.name))
+    const name = tag('b', line.name)
+    name.title = line.name
+    row.append(name)
     if (line.host) row.append(tag('small', 'Host', 'badge'))
     row.append(
       tag('time', line.time.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })),
     )
-    el.append(row)
+    el.append(avatar, row)
   }
-  el.append(tag('span', line.text))
+  const body = tag('span', line.text, 'messageText')
+  body.dir = 'auto'
+  el.append(body)
   messages.append(el)
   if (messages.childElementCount > 200) messages.firstElementChild!.remove()
   if ((!closedChat && !scrolled) || line.mine) bottom()
@@ -554,23 +571,11 @@ function addLine(line: Line) {
     show('latest')
   }
 }
-$('compose').onsubmit = (e) => {
-  e.preventDefault()
-  if (party?.chat(field('message').value)) field('message').value = ''
-  show('picker', false)
-  field('message').focus()
-}
 $('emoji').onclick = () => show('picker', !!$('picker').hidden)
 for (const emoji of ['🍿', '🎬', '😂', '❤️', '😮', '👏', '🔥', '🙈', '👍', '😭', '🥹', '🤯']) {
   const btn = tag('button', emoji) as HTMLButtonElement
   btn.type = 'button'
-  btn.onclick = () => {
-    const m = field('message')
-    if (m.value.length + emoji.length <= 600)
-      m.setRangeText(emoji, m.selectionStart!, m.selectionEnd!, 'end')
-    show('picker', false)
-    m.focus()
-  }
+  btn.onclick = () => draft.insert(emoji)
   $('picker').append(btn)
 }
 function clock(t: number) {

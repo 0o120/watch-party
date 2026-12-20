@@ -4,7 +4,7 @@
     <meta charset="UTF-8" />
     <meta
       name="viewport"
-      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+      content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-visual"
     />
     <meta name="theme-color" content="#111114" />
     <meta name="referrer" content="no-referrer" />
@@ -299,8 +299,8 @@
       <aside id="side">
         <details id="roster" open>
           <summary>
-            <i data-lucide="users"></i>In the room <span id="count"></span
-            ><i data-lucide="chevron-down"></i>
+            <i data-lucide="users"></i><span class="rosterLabel">In the room</span
+            ><span id="count"></span><i data-lucide="chevron-down"></i>
           </summary>
           <ul id="people"></ul>
         </details>
@@ -318,24 +318,38 @@
               tabindex="0"
             ></div>
             <div id="empty"><i data-lucide="messages-square"></i>Say hello to the room</div>
-            <button id="latest" hidden>New messages ↓</button>
-            <form id="compose">
-              <input
-                id="message"
-                aria-label="Message"
-                type="text"
-                maxlength="600"
-                placeholder="Send a message…"
-                autocomplete="off"
-              />
-              <button id="emoji" type="button" class="icon" aria-label="Choose emoji">
-                <i data-lucide="smile"></i>
-              </button>
-              <button class="icon primary" id="send" aria-label="Send message">
-                <i data-lucide="send-horizontal"></i>
-              </button>
-              <div id="picker" hidden></div>
-            </form>
+            <div id="composerSlot">
+              <button id="latest" hidden>New messages ↓</button>
+              <div id="typeBar">
+                <button
+                  id="dismissKeyboard"
+                  type="button"
+                  class="icon"
+                  aria-label="Dismiss keyboard"
+                  title="Dismiss keyboard"
+                >
+                  <i data-lucide="chevron-down"></i>
+                </button>
+                <form id="compose" autocomplete="off">
+                  <textarea
+                    id="message"
+                    aria-label="Message"
+                    rows="1"
+                    enterkeyhint="send"
+                    maxlength="600"
+                    placeholder="Send a message…"
+                    autocomplete="off"
+                  ></textarea>
+                  <button id="emoji" type="button" class="icon" aria-label="Choose emoji">
+                    <i data-lucide="smile"></i>
+                  </button>
+                  <button class="icon primary" id="send" aria-label="Send message">
+                    <i data-lucide="send-horizontal"></i>
+                  </button>
+                  <div id="picker" hidden></div>
+                </form>
+              </div>
+            </div>
           </div>
         </section>
       </aside>
