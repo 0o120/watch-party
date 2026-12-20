@@ -9,7 +9,9 @@ for (const software of [false, true]) {
     async ({ browser, baseURL }) => {
       test.skip(!existsSync('.tmp/opus-hdr.mkv'), 'Run npm run fixture:opus first')
       test.skip(software && (live || mac), 'Local encoder fallback test')
-      const viewer = mac ? await webkit.launch() : undefined
+      // The primary fixture uses Chrome. Do not pass its browser channel
+      // or command-line flags to the independent WebKit process.
+      const viewer = mac ? await webkit.launch({ channel: undefined, args: [] }) : undefined
       let count = 0
       try {
         await run(
@@ -18,6 +20,20 @@ for (const software of [false, true]) {
           async ({ host, join }) => {
             const { h, link } = await host()
             const v = await join(link, 'Lee', { browser: viewer })
+            if (mac)
+              console.log(
+                'WebKit joined. Media Source support',
+                await v.evaluate(() => ({
+                  mse: typeof window.MediaSource,
+                  managed: typeof window.ManagedMediaSource,
+                  opus: window.MediaSource?.isTypeSupported(
+                    'video/mp4; codecs="avc1.420028, opus"',
+                  ),
+                  aac: window.MediaSource?.isTypeSupported(
+                    'video/mp4; codecs="avc1.42c028, mp4a.40.2"',
+                  ),
+                })),
+              )
             await h.setInputFiles('#file', '.tmp/opus-hdr.mkv')
             await expect(h.locator('#spec')).toContainText(', opus', { timeout: 14000 })
             await expect(h.locator('#hdrHint')).toContainText('PQ')
