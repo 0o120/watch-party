@@ -14,6 +14,16 @@ Open **Playback options** (three dots) to choose Fit, Fill or Zoom, use picture-
 
 In fullscreen, the controls fade out after three seconds of playback without interaction. Tap the picture, move the pointer or press Tab to bring them back. The bar stays visible while paused, while adjusting a slider or using keyboard controls, and while Picture settings is open.
 
+## Personal replay
+
+Viewers can open **Replay** (the clock with a curved arrow) to **Pause for me** or rewind 10, 30 or 60 seconds. A watch-only viewer can also use the pause button, Space or the left arrow. With room playback permission, use the Replay menu for private actions. While you're behind, the player controls affect only you.
+
+The bar shows how far behind live you are. Resume at normal speed, choose **Catch up 1.25×** to return automatically with [pitch correction](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/preservesPitch), or **Jump to live** immediately. Subtitles follow the scene on your screen. Chat, reactions and voice stay live.
+
+**Room settings → Personal replay history** offers 10, 30 or 60 seconds, with 60 as the default. You can rewind only through video your device has already received. A recent join, high bitrate or gap in the stream can shorten that time. If the recording window moves past your paused frame, the picture stays paused and you resume at the earliest available point. A room seek, stream change, reconnection or new movie resets your history.
+
+The viewer continues receiving the ordinary live stream while replaying. A separate in-memory cache keeps up to 64 MiB of verified media as it leaves the peer repair window. Replay can rebuild a [browser buffer](https://developer.mozilla.org/en-US/docs/Web/API/HTMLMediaElement/buffered) from this cache without requesting the old video again. Other viewers cannot request these retired fragments. Leaving the room clears the cache.
+
 ## Dashboard
 
 Open **Dashboard** in the header as the host.
@@ -49,7 +59,7 @@ Open **Subtitles** in the player to select an embedded MKV text track or import 
 
 ## Chat and voice
 
-**React** sends a floating emoji. A typing indicator shares activity without sharing draft text. Incoming messages briefly appear over fullscreen video. Each person can disable these overlays in room settings.
+**React** briefly shows the emoji and sender's display name along the right edge of the picture. Up to three reactions appear at once. A typing indicator shares activity without sharing draft text. Incoming messages briefly appear over fullscreen video. Each person can disable these overlays in room settings.
 
 Choose **Join voice** to listen. Only **Enable mic** requests microphone access. Hold the talk button or V to speak, or turn off push-to-talk in Voice settings for a mute toggle. **Leave voice** stops the microphone and remote audio. Voice is live over WebRTC and the app makes no recording. Voice participants may be able to record what they hear. A rebuilt connection requires enabling the microphone again.
 
@@ -168,7 +178,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 ## How playback works
 
 - The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
-- The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Manual targets allow up to 60 seconds of lead. Keyframes, bitrate and an 80 MiB encoded cache limit per stream constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
+- The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Manual targets allow up to 60 seconds of lead. Keyframes, bitrate and an 80 MiB encoded cache limit per stream constrain the actual window. Browser decode buffers, personal replay and the file index use additional memory. Every shared seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
 - **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto and 2160p can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
 - Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. A disconnected viewer retries the same invite with backoff and rejoins the host’s current position. The room closes after a further 20 seconds without recovery.

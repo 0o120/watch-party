@@ -16,6 +16,7 @@ import {
   FileVideoCamera,
   Popcorn,
   Pause,
+  History,
   SkipBack,
   RotateCcw,
   RotateCw,
@@ -56,6 +57,7 @@ import { Dashboard } from './dashboard'
 import './style.css'
 import './room.css'
 import './dashboard.css'
+import './replay.css'
 
 createIcons({
   icons: {
@@ -75,6 +77,7 @@ createIcons({
     FileVideo: FileVideoCamera,
     Popcorn,
     Pause,
+    History,
     SkipBack,
     RotateCcw,
     RotateCw,
@@ -570,7 +573,7 @@ $('restart').onclick = () => party?.seek(0)
 $('rewind').onclick = () => party?.seek(v.currentTime - 10)
 $('forward').onclick = () => party?.seek(v.currentTime + 10)
 $('allow').onclick = () => {
-  party?.sync()
+  if (!party?.replay.active) party?.sync()
   void party?.follower.play()
 }
 $('sync').onclick = () => party?.sync()
@@ -609,11 +612,18 @@ document.addEventListener('keydown', (e) => {
     (e.target as HTMLElement)?.closest('input,select,textarea,button,summary,[contenteditable]')
   )
     return
-  if (e.key === ' ' && party.canControl) {
+  if (e.key === ' ' && (party.canControl || party.canReplay)) {
     e.preventDefault()
-    togglePlayback()
+    if (party.canControl) togglePlayback()
+    else party.togglePersonal()
   }
-  if (e.key === 'ArrowLeft' && party.canControl) party.seek(v.currentTime - 10)
+  if (e.key === 'ArrowLeft') {
+    if (party.canControl) party.seek(v.currentTime - 10)
+    else if (party.canReplay) {
+      e.preventDefault()
+      party.rewindLocal(10)
+    }
+  }
   if (e.key === 'ArrowRight' && party.canControl) party.seek(v.currentTime + 10)
   if (e.key.toLowerCase() === 'm') $('sound').click()
   if (e.key.toLowerCase() === 'f') $('full').click()
@@ -795,6 +805,10 @@ function diagnostics(p: Party, buffer: number) {
     'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
     'From host': x.fromHost,
     Cached: p.cached,
+    ...(!p.host && {
+      'Replay history': p.replay.history.bytes,
+      'Behind live': p.replay.active ? p.replay.behind(p.target).toFixed(1) + ' s' : '—',
+    }),
     'Local picture': p.info ? picture.label : '—',
     Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
     'Playback rate': v.playbackRate.toFixed(3) + '×',
@@ -834,6 +848,29 @@ function diagnostics(p: Party, buffer: number) {
     } else if (dd.textContent !== value) dd.textContent = value
   })
 }
+function playbackStatus(p: Party, preview: boolean) {
+  if (preview) return 'Private preview'
+  if (p.holding) return 'Waiting for buffer'
+  if (p.replay.paused) return 'Paused for you'
+  if (
+    p.replay.active &&
+    !p.replay.waitingForRoom &&
+    ['playing', 'finished', 'paused'].includes(p.mode)
+  ) {
+    if (v.readyState < 2) return 'Loading replay…'
+    return p.replay.catching ? 'Catching up' : 'Replaying'
+  }
+  if (p.mode === 'paused') return p.host ? 'Paused' : 'Host paused'
+  if (p.mode === 'finished') return 'Ended'
+  if (p.mode === 'preparing' || p.mode === 'scheduled')
+    return p.host && p.quality.mode !== 'original' ? 'Encoding…' : 'Preparing…'
+  if (
+    p.mode === 'buffering' ||
+    (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
+  )
+    return 'Buffering…'
+  return 'Playing'
+}
 function render() {
   const p = party
   if (!p?.transfer) return
@@ -845,9 +882,11 @@ function render() {
   show('play', p.host || p.mode !== 'finished')
   show('scrub', control)
   show('progress', !control)
-  show('sync', !p.host && !control)
+  show('sync', !p.host && !control && !p.replay.active)
   const info = p.loading ? undefined : p.info,
-    buffer = bufferAt(v, !p.host && p.follower.buffering ? p.target : v.currentTime)
+    buffer = p.replay.active
+      ? p.transfer.ahead(p.target)
+      : bufferAt(v, !p.host && p.follower.buffering ? p.target : v.currentTime)
   const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
   const preview = !!info && !p.active
   const retry = p.timedOut || (!p.host && !!p.error)
@@ -896,29 +935,26 @@ function render() {
           info.mbps.toFixed(2) + ' Mbps average',
         ].join('  ·  '),
     )
-    const status = preview
-      ? 'Private preview'
-      : p.holding
-        ? 'Waiting for buffer'
-        : p.mode === 'paused'
-          ? p.host
-            ? 'Paused'
-            : 'Host paused'
-          : p.mode === 'finished'
-            ? 'Ended'
-            : p.mode === 'preparing' || p.mode === 'scheduled'
-              ? p.host && p.quality.mode !== 'original'
-                ? 'Encoding…'
-                : 'Preparing…'
-              : p.mode === 'buffering' ||
-                  (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
-                ? 'Buffering…'
-                : 'Playing'
+    const status = playbackStatus(p, preview)
     show('status', !p.error && !p.offline)
     text('status', status)
-    $('status').classList.toggle('live', status === 'Playing')
+    $('status').classList.toggle(
+      'live',
+      status === 'Playing' || status === 'Replaying' || status === 'Catching up',
+    )
     $('play').classList.toggle('alt', playing)
-    label('play', playing ? 'Pause' : p.mode === 'finished' ? 'Replay' : 'Play')
+    label(
+      'play',
+      !p.host && control
+        ? playing
+          ? 'Pause room'
+          : 'Resume room'
+        : playing
+          ? 'Pause'
+          : p.mode === 'finished'
+            ? 'Replay'
+            : 'Play',
+    )
     const t = seeking ? +field('scrub').value : p.position
     const scrub = field('scrub')
     scrub.max = String(info.duration)
@@ -927,20 +963,23 @@ function render() {
     const progress = $<HTMLProgressElement>('progress')
     progress.max = info.duration
     progress.value = t
-    text('time', clock(t) + ' / ' + clock(info.duration))
+    text('elapsed', clock(t))
+    text('duration', ' / ' + clock(info.duration))
+    $('duration').classList.toggle('long', info.duration >= 3600)
   } else show('status', false)
   $('sound').classList.toggle('alt', v.muted)
   label('sound', v.muted ? 'Unmute' : 'Mute')
   field('volume').value = String(v.muted ? 0 : (dashboard?.volume ?? v.volume))
   if (
     !p.host &&
+    !p.replay.active &&
     p.mode === 'playing' &&
     buffer < 3 &&
     buffer < lastBuffer &&
     p.down < (info?.mbps ?? 0)
   )
     risk++
-  else if (buffer > 4 || p.mode !== 'playing') risk = 0
+  else if (buffer > 4 || p.mode !== 'playing' || p.replay.active) risk = 0
   lastBuffer = buffer
   p.lowBuffer = risk > 5
   const warn =

@@ -1,0 +1,166 @@
+#personalToggle svg {
+  width: 20px;
+  fill: currentColor;
+}
+#personalToggle:not(.alt) svg + svg {
+  display: none;
+}
+#replay {
+  gap: 6px;
+  font-size: 14px;
+}
+#replayBar {
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 4px 4px 0 9px;
+  white-space: nowrap;
+}
+#replayLag {
+  margin-right: auto;
+  font-variant-numeric: tabular-nums;
+  color: #e4e0e9;
+}
+#replayBar button {
+  font-size: inherit;
+  min-height: 35px;
+}
+#jumpLive {
+  color: var(--soft);
+  gap: 6px;
+}
+#jumpLive::before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: var(--accent);
+  border-radius: 50%;
+}
+.stage:is(:fullscreen, .expanded):not(.controls-idle) #reactionLayer {
+  bottom: max(20%, calc(136px + env(safe-area-inset-bottom)));
+}
+.stage.replaying:is(:fullscreen, .expanded):not(.controls-idle) #reactionLayer {
+  bottom: max(20%, calc(172px + env(safe-area-inset-bottom)));
+}
+.stage.replaying:is(:fullscreen, .expanded):not(.controls-idle) #subtitles,
+.stage.replaying:is(:fullscreen, .expanded) #tuning {
+  bottom: calc(124px + env(safe-area-inset-bottom));
+}
+#personalPause {
+  width: 100%;
+}
+#replayPanel h3 {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 22px 0 10px;
+}
+#replayAvailable {
+  color: var(--soft);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+#rewindChoices {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+#rewindChoices button {
+  min-height: 50px;
+  gap: 6px;
+  padding: 0 3px;
+  font-size: 15px;
+}
+#rewindChoices svg {
+  width: 17px;
+  color: var(--soft);
+}
+#rewindChoices :disabled {
+  cursor: default;
+  opacity: 0.43;
+}
+#replayHint {
+  margin-bottom: 0;
+}
+@container (max-width: 820px) {
+  #controls #replay span {
+    display: none;
+  }
+  #controls #replay {
+    width: 42px;
+    padding: 0;
+  }
+}
+@container (max-width: 700px) {
+  #controls:has(#replay:not([hidden])) #volume {
+    display: none;
+  }
+}
+@container (max-width: 550px) {
+  #controls #replay {
+    width: 35px;
+  }
+  #controls #sync {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+    width: 34px;
+  }
+  #controls:has(#replay:not([hidden])) #rewind,
+  #controls:has(#replay:not([hidden])) #forward {
+    display: none;
+  }
+}
+@container (max-width: 415px) {
+  #controls:has(#replay:not([hidden])) #duration.long,
+  .stage:is(:fullscreen, .expanded) #controls:has(#replay:not([hidden])) #duration {
+    display: none;
+  }
+  #replayBar {
+    font-size: 12px;
+    padding-inline: 5px 0;
+  }
+  #replayBar button {
+    padding: 0 6px;
+  }
+}
+@container (max-width: 365px) {
+  #controls #replay,
+  #controls #sync,
+  #controls button.icon {
+    width: 31px;
+  }
+  #replayBar {
+    font-size: 11px;
+  }
+  #replayBar button {
+    padding: 0 4px;
+  }
+}
+@container (max-width: 340px) {
+  #controls:has(#replay:not([hidden])) #duration {
+    display: none;
+  }
+  #controls #replay,
+  #controls #sync,
+  #controls button.icon {
+    width: 29px;
+  }
+  #controls #time {
+    font-size: 10px;
+    margin-inline: 1px;
+  }
+  #jumpLive::before {
+    display: none;
+  }
+}
+@container (max-width: 310px) {
+  #controls #fullReact {
+    display: none;
+  }
+  #controls #replay,
+  #controls button.icon {
+    width: 28px;
+  }
+}

@@ -190,6 +190,11 @@
             <button id="resume" hidden></button>
           </div>
           <div id="controls" hidden>
+            <div id="replayBar" hidden>
+              <span id="replayLag"></span>
+              <button id="catchUp" class="quiet">Catch up 1.25×</button>
+              <button id="jumpLive" class="quiet">Jump to live</button>
+            </div>
             <input type="range" id="scrub" aria-label="Seek" min="0" max="1" value="0" step=".01" />
             <progress id="progress" aria-label="Playback progress" max="1" value="0"></progress>
             <div class="row">
@@ -217,7 +222,28 @@
                   <i data-lucide="rotate-cw"></i>
                 </button>
               </div>
-              <span id="time">0:00 / 0:00</span>
+              <button
+                id="personalToggle"
+                class="icon"
+                title="Pause for me"
+                aria-label="Pause for me"
+                hidden
+              >
+                <i data-lucide="pause"></i><i data-lucide="play"></i>
+              </button>
+              <button
+                id="replay"
+                class="quiet"
+                title="Personal replay"
+                aria-label="Personal replay"
+                aria-haspopup="dialog"
+                hidden
+              >
+                <i data-lucide="history"></i><span>Replay</span>
+              </button>
+              <span id="time"
+                ><span id="elapsed">0:00</span><span id="duration"> / 0:00</span></span
+              >
               <span class="spacer"></span>
               <button id="sync" class="quiet" title="Rejoin live position">
                 <i data-lucide="radio"></i>Sync
@@ -609,6 +635,15 @@
           More reserve uses more data and memory. The video bitrate and available space limit the
           actual buffer.
         </p>
+        <div id="replaySettings" hidden>
+          <label for="replayWindow">Personal replay history</label>
+          <select id="replayWindow">
+            <option value="10">10 seconds</option>
+            <option value="30">30 seconds</option>
+            <option value="60" selected>60 seconds</option>
+          </select>
+          <p>Stored in memory on this device. High bitrates can shorten the available time.</p>
+        </div>
         <label class="check"
           ><input id="showChat" type="checkbox" checked />Show messages in fullscreen</label
         >
@@ -677,6 +712,25 @@
         <button class="primary done">Done</button>
       </section>
       <section id="reactionPanel" hidden><div id="reactions"></div></section>
+      <section id="replayPanel" hidden>
+        <p>Pause or rewind just for you. Everyone else keeps watching.</p>
+        <button id="personalPause">Pause for me</button>
+        <h3>Rewind <span id="replayAvailable"></span></h3>
+        <div id="rewindChoices">
+          <button id="back10" aria-label="Rewind 10 seconds">
+            <i data-lucide="rotate-ccw"></i>10 s
+          </button>
+          <button id="back30" aria-label="Rewind 30 seconds">
+            <i data-lucide="rotate-ccw"></i>30 s
+          </button>
+          <button id="back60" aria-label="Rewind 60 seconds">
+            <i data-lucide="rotate-ccw"></i>60 s
+          </button>
+        </div>
+        <p id="replayHint">
+          If less time is available, playback starts at the earliest saved moment.
+        </p>
+      </section>
       <section id="about" hidden>
         <h3>Host a movie night</h3>
         <p>
@@ -697,6 +751,10 @@
           quality. Voice ducking is off until the host enables it under Broadcast.
         </p>
         <h3>Personalize playback</h3>
+        <p>
+          As a viewer, tap the clock with the curved arrow to pause for yourself or rewind up to a
+          minute. Catch up at 1.25× or jump to live. Choose how much to keep in Room settings.
+        </p>
         <p>
           Use the three dots on the player for quality, sizing, chapters and picture-in-picture.
           With playback permission, double-tap the left or right side to skip ten seconds. Choose a

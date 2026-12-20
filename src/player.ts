@@ -179,6 +179,7 @@ export class Reader {
     metas: Map<number, Meta>,
     read: (m: Meta) => Uint8Array<ArrayBuffer> | undefined,
     appended: (m: Meta) => void,
+    maxAhead = Infinity,
   ) {
     if (this.working || this.abort.signal.aborted) return
     this.working = true
@@ -212,7 +213,7 @@ export class Reader {
       for (let count = 0; count < 5; count++) {
         const m = metas.get(this.next)
         if (!m) return
-        if (bufferAt(this.video, focus) > this.appendLimit) return
+        if (bufferAt(this.video, focus) > Math.min(maxAhead, this.appendLimit)) return
         const data = read(m)
         if (!data) return
         if (this.initialized) await this.evict(Math.min(target, this.video.currentTime))
@@ -255,9 +256,9 @@ export class Follower {
     return this.filling && this.waitingSince > 0
   }
   constructor(private video: HTMLVideoElement) {}
-  reset() {
+  reset(continuePlaying = false) {
     this.drift = null
-    this.filling = true
+    this.filling = !continuePlaying
     this.correcting = false
     this.waitingSince = 0
     this.jump = -Infinity

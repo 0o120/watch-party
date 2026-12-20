@@ -1,4 +1,5 @@
-import { $, field, show, text, button, tag, clock } from './dom'
+import { $, field, show, text, button, tag, clock, label } from './dom'
+import { rewindSteps, type HistorySeconds } from './replay'
 import { Library } from './library'
 import { reactions, type Party, type Line } from './party'
 import { ScreenLock } from './voice'
@@ -43,6 +44,25 @@ export class RoomUI {
     for (const id of ['showChat', 'showReactions', 'awake', 'autoNext', 'push'])
       field(id).checked = true
     show('hostOptions', p.host)
+    show('replaySettings', !p.host)
+    select('replayWindow').value = String(p.replay.history.seconds)
+    change('replayWindow', () =>
+      p.setHistory(Number(select('replayWindow').value) as HistorySeconds),
+    )
+    click('replay', () => {
+      panel('replayPanel', 'Personal replay')
+      this.drawReplay()
+    })
+    const localAction = (id: string, action: () => void) =>
+      click(id, () => {
+        if (panelVisible('replayPanel')) close()
+        action()
+        refresh()
+      })
+    for (const seconds of rewindSteps) localAction('back' + seconds, () => p.rewindLocal(seconds))
+    for (const id of ['personalToggle', 'personalPause']) localAction(id, () => p.togglePersonal())
+    localAction('catchUp', () => p.catchUp())
+    localAction('jumpLive', () => p.sync())
     show('queueButton', p.host)
     show('voiceBar', false)
     if (lib) field('remember').checked = lib.remember
@@ -467,12 +487,52 @@ export class RoomUI {
     selectAudio.value = String(p.selectedAudio)
     show('tracksRow', p.audioChoices.length > 1)
   }
+  private drawReplay() {
+    const p = this.p
+    const r = p.replay
+    show('personalToggle', !p.host && !p.canControl)
+    show('replay', !p.host)
+    show('replayBar', r.active)
+    $('stage').classList.toggle('replaying', r.active)
+    if (p.host) return
+    const paused = r.paused || r.waitingForRoom
+    const title = paused ? 'Resume for me' : 'Pause for me'
+    for (const id of ['personalToggle', 'personalPause', 'replay']) disable(id, !p.canReplay)
+    label('personalToggle', title)
+    $('personalToggle').classList.toggle('alt', paused)
+    text('personalPause', title)
+    if (r.active) {
+      const behind = Math.round(r.behind(p.target))
+      const expired = r.paused && r.expired(p.target, p.transfer)
+      text(
+        'replayLag',
+        expired ? 'At replay limit' : behind ? behind + 's behind live' : 'At live position',
+      )
+      $('replayLag').title = expired
+        ? 'Resume from the earliest saved moment'
+        : behind + ' seconds behind live'
+      text('catchUp', r.catching ? 'Watch 1×' : 'Catch up 1.25×')
+    }
+    if (!panelVisible('replayPanel')) return
+    const available = p.rewindAvailable
+    const secondsAvailable = Math.floor(available + 0.02)
+    text('replayAvailable', secondsAvailable + 's available')
+    for (const seconds of rewindSteps) {
+      const id = 'back' + seconds
+      disable(id, !secondsAvailable || seconds > r.history.seconds)
+      $(id).title =
+        seconds > r.history.seconds
+          ? 'Increase personal replay history in Room settings'
+          : 'Rewind up to ' + Math.min(seconds, secondsAvailable) + ' seconds'
+    }
+  }
   draw() {
     const p = this.p
     if (!p.me || !p.voice) return
     this.library?.tick()
     this.drawQueue()
     this.drawVoice()
+    this.drawReplay()
     this.drawChecks()
     this.drawCaptions()
     const names = [...p.people.values()]
@@ -510,11 +570,11 @@ export class RoomUI {
   reaction(emoji: string, who: string) {
     if (!field('showReactions').checked) return
     const layer = $('reactionLayer')
-    const item = tag('span', emoji)
+    const item = tag('span', '')
+    item.append(tag('span', emoji), tag('bdi', who))
     item.title = who
-    item.style.left = 12 + Math.random() * 76 + '%'
     layer.append(item)
-    if (layer.children.length > 12) layer.firstElementChild?.remove()
+    if (layer.children.length > 3) layer.firstElementChild?.remove()
     dismiss(item, 2500)
   }
   close() {

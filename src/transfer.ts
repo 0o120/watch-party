@@ -41,6 +41,7 @@ export class Transfer {
   limit = 0
   metas = new Map<number, Meta>()
   private blocks = new Map<string, Block>()
+  private counted = new WeakSet<Meta>()
   private peers = new Map<string, Peer>()
   private available = new Map<string, Set<string>>()
   private requests = new Map<string, Inflight>()
@@ -204,7 +205,7 @@ export class Transfer {
       this.pending.clear()
     } else this.advertise()
   }
-  state(s: Snapshot, t: number, age: number) {
+  state(s: Snapshot, t: number, age: number, retire?: (meta: Meta) => void) {
     if (this.key !== scope(s)) {
       this.clear()
       this.key = scope(s)
@@ -214,6 +215,7 @@ export class Transfer {
     this.t = t
     for (const [n, m] of this.metas) {
       if (n && (m.end <= t - 8 || n < s.first || n > s.last)) {
+        if (!this.host && m.end <= t && this.complete(m)) retire?.(m)
         this.metas.delete(n)
         this.announced.delete(n)
         m.hashes.forEach((_, i) => {
@@ -506,6 +508,20 @@ export class Transfer {
       }
     }
   }
+  complete(m: Meta) {
+    return m.hashes.every((_, i) => this.blocks.has(blockId(m.n, i)))
+  }
+  // While the viewer is replaying, MSE may contain only their local
+  // position. Measure the verified reserve at the room's clock separately.
+  ahead(t: number) {
+    let end = t
+    for (const m of [...this.metas.values()].sort((a, b) => a.n - b.n)) {
+      if (!m.n || m.end <= end) continue
+      if (m.start > end + 0.08 || !this.complete(m)) break
+      end = m.end
+    }
+    return end - t
+  }
   read(m: Meta) {
     const parts = m.hashes.map((_, i) => this.blocks.get(blockId(m.n, i)))
     if (parts.some((p) => !p)) return
@@ -514,6 +530,8 @@ export class Transfer {
     return bytes
   }
   appended(m: Meta) {
+    if (this.counted.has(m)) return
+    this.counted.add(m)
     m.hashes.forEach((_, i) => {
       const id = blockId(m.n, i)
       const b = this.blocks.get(id)

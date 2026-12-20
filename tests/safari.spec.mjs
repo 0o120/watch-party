@@ -121,6 +121,14 @@ for (const software of [false, true]) {
             expect(level).toBeGreaterThan(0.005)
             await advancing(v, 3.2)
             await inSync([h, v], 0.3)
+            // A short replay starts at the earliest available frame of
+            // the transcoded stream, even when less than ten seconds exist.
+            await v.click('#replay')
+            await v.click('#back10')
+            await advancing(v, 0.3)
+            expect((await frame(h)).t - (await frame(v)).t).toBeGreaterThan(2)
+            await v.click('#jumpLive')
+            await inSync([h, v], 0.3)
             const codecs = await metric(v, 'Stream codecs')
             console.log(
               'Viewer',

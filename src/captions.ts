@@ -144,7 +144,7 @@ export class Captions {
       return { id: track.id, label: track.label, cues }
     })
   }
-  receive(data: unknown) {
+  receive(data: unknown, keepFrom?: number) {
     if (!Array.isArray(data) || data.length > 20) return
     const tracks: CaptionTrack[] = []
     for (const tr of data) {
@@ -170,6 +170,15 @@ export class Captions {
         )
           return
         cues.push({ start: c.start, end: c.end, text: plainText(c.text) })
+      }
+      // Keep already delivered cues alongside local replay. The host still
+      // sends just its short live window, and removed tracks disappear.
+      if (keepFrom !== undefined) {
+        const previous = this.remote.find((t) => t.id === tr.id)
+        for (const c of previous?.cues.slice().reverse() ?? []) {
+          if (cues.length >= 256 || c.end < keepFrom) continue
+          if (!cues.some((next) => next.start === c.start && next.text === c.text)) cues.push(c)
+        }
       }
       tracks.push({
         id: tr.id,

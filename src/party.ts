@@ -37,6 +37,7 @@ import {
   type Snapshot,
 } from './protocol'
 import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
+import { PersonalPlayback, rewindSteps, type HistorySeconds } from './replay'
 import { Transfer } from './transfer'
 import { original, quality, streamProfile, type AutoRate, type Quality } from './quality'
 import { Transcoder } from './transcoder'
@@ -103,6 +104,7 @@ export class Party {
   readonly people = new Map<string, Person>()
   readonly clock = new Clock()
   readonly follower: Follower
+  readonly replay: PersonalPlayback
   readonly started = now()
   readonly session = token()
   me = ''
@@ -282,7 +284,12 @@ export class Party {
   }
   get canControl() {
     return (
-      this.host || (this.allowsControl && this.active && !this.failedAt && !this.generationError)
+      this.host ||
+      (this.allowsControl &&
+        !this.replay.active &&
+        this.active &&
+        !this.failedAt &&
+        !this.generationError)
     )
   }
   private retriesAtLastSample = 0
@@ -299,6 +306,7 @@ export class Party {
   ) {
     this.host = !opts.invite
     this.follower = new Follower(video)
+    this.replay = new PersonalPlayback(video)
   }
   private async connect(next?: { invite: Invite; identity: UserIdentity }) {
     const epoch = ++this.epoch
@@ -397,7 +405,7 @@ export class Party {
         data.seq >= this.subtitleSeq
       ) {
         this.subtitleSeq = data.seq
-        this.captions.receive(data.tracks)
+        this.captions.receive(data.tracks, this.target - this.replay.history.seconds - 5)
       }
     })
     const self = await this.room.getSelf()
@@ -1202,6 +1210,7 @@ export class Party {
     this.failedAt = now()
     this.voice.talk(false)
     this.reconnectAt = now() + 3000
+    this.replay.reset(true)
     this.video.pause()
     this.transfer.clear()
     this.reader?.close()
@@ -1241,7 +1250,7 @@ export class Party {
     return !!this.media
   }
   get position() {
-    return this.pendingStart ?? this.video.currentTime
+    return this.pendingStart ?? this.replay.position
   }
   private accept(s: Snapshot) {
     if (s.mode === 'ended') {
@@ -1268,6 +1277,7 @@ export class Party {
     this.captions.follow(s.media)
     this.gen = s.gen
     if (changed) {
+      this.replay.reset(true)
       this.reader?.close()
       this.reader = undefined
       this.transfer.clear()
@@ -1288,6 +1298,7 @@ export class Party {
       this.captions.remote = []
       if (this.media) this.preflight.cancel()
     }
+    if (paused && this.replay.active) this.replay.waitingForRoom = true
     // The first encoded fragment confirms the encoder's actual AVC level.
     // Don't reject the requested profile before the bytes are available.
     if (s.info && s.last && !this.reader && !this.generationError) {
@@ -1308,15 +1319,44 @@ export class Party {
       ? now() + this.clock.best.delta
       : s.at + now() - this.received
     const t = (this.target = project(s, hostNow))
-    this.transfer.state(s, t, now() - this.received)
+    // The network keeps following the room even when our decoder is behind.
+    // Copy only verified fragments as they leave the peer repair window.
+    const replay = this.replay
+    const history = replay.history
+    history.trim(t, replay.pending)
+    this.transfer.state(s, t, now() - this.received, (m) => {
+      if (m.end > t - history.seconds) history.retain(m, this.transfer.read(m), t)
+    })
     this.transfer.pump()
-    void this.reader.feed(
-      t,
-      this.transfer.metas,
-      (m) => this.transfer.read(m),
-      (m) => this.transfer.appended(m),
-    )
     const playing = s.mode === 'playing' || (s.mode === 'scheduled' && hostNow >= s.go)
+    if (playing || s.mode === 'finished') replay.waitingForRoom = false
+    const hold =
+      this.holding ||
+      this.breakSeconds > 0 ||
+      (!playing && s.mode !== 'paused' && s.mode !== 'finished')
+    if (
+      replay.active &&
+      !replay.paused &&
+      !hold &&
+      !replay.waitingForRoom &&
+      replay.expired(t, this.transfer)
+    ) {
+      const earliest = history.earliest(t, this.transfer)
+      if (t - earliest < 1) return this.sync()
+      const catching = replay.catching
+      this.seekPersonal(earliest + 0.5)
+      if (!this.reader) return
+      replay.resume(catching)
+    }
+    void this.reader.feed(
+      replay.active ? replay.position : t,
+      replay.active ? history.metadata(this.transfer.metas) : this.transfer.metas,
+      (m) => history.read(m) ?? this.transfer.read(m),
+      (m) => {
+        if (!history.read(m)) this.transfer.appended(m)
+      },
+      replay.active ? 10 : Infinity,
+    )
     const plan = bufferPlan(this.clock.best.rtt, this.handheld, this.follower.stressed)
     // The host limits the shared window; a guest can only request a preset.
     const lead = this.bufferChoice || plan.lead
@@ -1325,8 +1365,25 @@ export class Party {
       this.msg({ type: 'lead', media: s.media, gen: s.gen, seconds: lead }, this.admin)
     }
     this.startGoal = Math.min(plan.start, this.reader.appendLimit)
-    this.follower.align(t, playing, s.rate, this.startGoal, force)
-    const buffer = bufferAt(this.video, t)
+    if (replay.active) {
+      const result = replay.tick(t, s.rate, hold, () => {
+        if (!this.follower.blocked) void this.follower.play()
+      })
+      if (result === 'live') {
+        // Once the two clocks meet, let the normal drift controller take
+        // over without a final seek that would interrupt picture and sound.
+        if (
+          !playing ||
+          this.video.paused ||
+          this.video.seeking ||
+          Math.abs(t - this.video.currentTime) > 0.2
+        )
+          return this.sync()
+        replay.reset()
+        this.follower.reset(true)
+      }
+    } else this.follower.align(t, playing, s.rate, this.startGoal, force)
+    const buffer = replay.active ? this.transfer.ahead(t) : bufferAt(this.video, t)
     if (
       s.info.adaptive &&
       (playing || s.mode === 'preparing') &&
@@ -1342,7 +1399,9 @@ export class Party {
           gen: s.gen,
           buffer,
           download: this.down,
-          stalled: playing && (this.follower.buffering || this.video.readyState < 3),
+          stalled:
+            playing &&
+            (replay.active ? buffer < 0.05 : this.follower.buffering || this.video.readyState < 3),
         },
         this.admin,
       )
@@ -1357,17 +1416,87 @@ export class Party {
       this.msg({ type: 'ready', gen: s.gen, media: s.media }, this.admin)
     }
     const playable =
-      playing && !this.video.paused
+      playing && !replay.active && !this.video.paused
         ? Math.max(buffer, bufferAt(this.video, this.video.currentTime))
         : buffer
-    if (playable < 0.05 && now() - this.lastRequest > 2000) this.ask()
+    if (playable < 0.05 && s.mode !== 'finished' && now() - this.lastRequest > 2000) this.ask()
     if (playable < 0.05 && !this.lagSince) this.lagSince = now()
     if (playable >= 0.05 || s.mode === 'finished') this.lagSince = 0
     const grace = s.info.adaptive && this.down > 0 ? 35000 : 18000
     if (this.lagSince && now() - Math.max(this.lagSince, this.generationStart) > grace)
       this.fail('No playable data arrived. Rejoin or ask the host to try a lower bitrate.')
   }
-  sync() {
+  get canReplay() {
+    return (
+      !this.host &&
+      this.active &&
+      !!this.reader &&
+      !this.failedAt &&
+      !this.generationError &&
+      // A clock correction can briefly drop readyState to HAVE_METADATA
+      // between button press and click, while the entire range is buffered.
+      (this.replay.active ||
+        this.video.readyState >= 2 ||
+        (this.video.seeking && bufferAt(this.video, this.video.currentTime) > 0.04))
+    )
+  }
+  get rewindAvailable() {
+    if (!this.canReplay) return 0
+    const end = Math.min(this.position, this.target)
+    return Math.max(0, end - this.replay.history.earliest(this.target, this.transfer, end))
+  }
+  setHistory(seconds: HistorySeconds) {
+    if (this.host || !rewindSteps.includes(seconds)) return
+    this.replay.history.seconds = seconds
+    this.replay.history.trim(this.target)
+    this.follow()
+  }
+  private moveDecoder(t: number) {
+    if (!this.info || !this.reader) return
+    this.follower.reset()
+    if (bufferAt(this.video, t) > 0.04) {
+      this.video.currentTime = t
+      return
+    }
+    // The requested frame has fallen out of MSE. Rebuild from the same
+    // local initialization segment and the keyframe preceding the target.
+    this.reader.close()
+    try {
+      this.reader = new Reader(this.video, this.info, (m) => this.fail(m))
+    } catch (e) {
+      this.fail(e instanceof Error ? e.message : conversion)
+    }
+  }
+  private seekPersonal(t: number) {
+    this.replay.seek(t)
+    this.moveDecoder(t)
+  }
+  rewindLocal(seconds: HistorySeconds) {
+    if (!this.canReplay || !rewindSteps.includes(seconds)) return
+    const amount = Math.min(seconds, this.rewindAvailable)
+    if (amount < 0.2) return
+    this.seekPersonal(Math.max(0, Math.min(this.target, this.position) - amount))
+    this.follow()
+  }
+  togglePersonal() {
+    if (!this.canReplay) return
+    if (!this.replay.active) this.follower.reset()
+    if (this.replay.paused || this.replay.waitingForRoom) this.replay.resume()
+    else this.replay.pause()
+    this.follow()
+  }
+  catchUp() {
+    if (!this.canReplay || !this.replay.active) return
+    this.replay.resume(!this.replay.catching)
+    this.follow()
+  }
+  sync(): void {
+    if (this.replay.active) {
+      this.replay.reset()
+      this.moveDecoder(this.target)
+      this.follow(true)
+      return
+    }
     this.follow(true)
     this.ask()
   }
@@ -2138,6 +2267,7 @@ export class Party {
     const ping = connected && !reconnecting && num(rtt, 60000) ? Math.round(rtt) : null
     const playing =
       !this.host &&
+      !this.replay.active &&
       this.mode === 'playing' &&
       !this.follower.blocked &&
       !this.error &&
@@ -2159,8 +2289,12 @@ export class Party {
         ? Math.min(
             120,
             Math.round(
-              bufferAt(this.video, this.follower.buffering ? this.target : this.video.currentTime) *
-                10,
+              (this.replay.active
+                ? this.transfer.ahead(this.target)
+                : bufferAt(
+                    this.video,
+                    this.follower.buffering ? this.target : this.video.currentTime,
+                  )) * 10,
             ) / 10,
           )
         : undefined
@@ -2265,6 +2399,7 @@ export class Party {
     if (this.host) this.stop()
     else {
       this.generationError = true
+      this.replay.reset(true)
       this.reader?.close()
       this.reader = undefined
       this.transfer.clear()
@@ -2333,6 +2468,7 @@ export class Party {
     this.voice?.close()
     this.preflight?.close()
     this.closed = true
+    this.replay.reset(true)
     this.events.abort()
     this.timers.forEach(clearInterval)
     this.reader?.close()
