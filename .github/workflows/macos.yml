@@ -9,6 +9,8 @@ jobs:
   viewer:
     runs-on: macos-15
     timeout-minutes: 15
+    env:
+      MAC_WEBKIT: '1'
     steps:
       - uses: actions/checkout@v7
         with:
@@ -24,21 +26,23 @@ jobs:
           HOMEBREW_NO_AUTO_UPDATE: '1'
       - run: npm run fixture:opus -- --avc
       - run: npm run build
+      - run: npm run e2e -- tests/mac-decoder.spec.mjs
       - name: Verify playback on macOS
-        env:
-          MAC_WEBKIT: '1'
         run: |
           # The two browser sandboxes on the runner can have no mutually
           # reachable ICE candidates. Limit the test relay to loopback.
           export MAC_TURN_PASSWORD="$(openssl rand -hex 20)"
           echo "::add-mask::$MAC_TURN_PASSWORD"
+          cli_key="$(openssl rand -hex 20)"
+          echo "::add-mask::$cli_key"
           turnserver -n --listening-ip=127.0.0.1 --relay-ip=127.0.0.1 \
             --realm=watch.test --lt-cred-mech --user="viewer:$MAC_TURN_PASSWORD" \
+            --cli-password="$cli_key" --pidfile="$RUNNER_TEMP/turn.pid" \
             --no-cli --no-tls --no-dtls --no-tcp-relay --allow-loopback-peers \
             --denied-peer-ip=0.0.0.0-255.255.255.255 --allowed-peer-ip=127.0.0.1 \
-            --log-file=stdout > /dev/null 2>&1 &
+            --log-file=stdout > "$RUNNER_TEMP/turn.log" 2>&1 &
           pid=$!
           trap 'kill "$pid" 2>/dev/null || true' EXIT
           sleep 2
-          kill -0 "$pid"
-          npm run e2e -- tests/mac-decoder.spec.mjs tests/safari.spec.mjs --grep "macOS WebKit|default AAC"
+          if ! kill -0 "$pid"; then tail -20 "$RUNNER_TEMP/turn.log"; exit 1; fi
+          npm run e2e -- tests/safari.spec.mjs --grep "default AAC"
