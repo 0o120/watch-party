@@ -16,6 +16,7 @@ import {
   clean,
   createInvite,
   GRACE,
+  integer,
   inviteUrl,
   MAX_CACHE,
   MAX_FRAGMENT,
@@ -34,16 +35,34 @@ import {
 } from './protocol'
 import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
 import { Transfer } from './transfer'
-import { original, streamProfile, type AutoRate, type Quality } from './quality'
+import { original, quality, streamProfile, type AutoRate, type Quality } from './quality'
 import { Transcoder } from './transcoder'
 import { startWorker, type VideoSource } from './media-source'
 import { connectionHealth, readReport, recentReport, type Report } from './diagnostics'
+import { Preflight } from './preflight'
+import { Voice } from './voice'
+import { Captions, type CaptionBlock } from './captions'
+import type { AudioChoice } from './matroska'
 
 const now = () => performance.now()
 const ignore = () => {}
-export type Person = { name: string; assist: boolean; joinedAt: number; report?: Report }
+export const reactions = ['❤️', '😂', '👏', '😮', '🔥', '🍿', '😢', '👍']
+export type Person = {
+  name: string
+  assist: boolean
+  joinedAt: number
+  report?: Report
+  typingUntil?: number
+  stalledAt?: number
+}
 export type Line = { name?: string; host?: boolean; mine?: boolean; text: string; time: Date }
-type Callbacks = { chat: (line: Line) => void; redraw: () => void; end: (reason: string) => void }
+type Callbacks = {
+  chat: (line: Line) => void
+  redraw: () => void
+  end: (reason: string) => void
+  reaction?: (emoji: string, who: string) => void
+  finished?: () => void
+}
 export type Options = { name: string; invite?: Invite; assist: boolean; turn?: TurnServerConfig }
 const skip = (task: Promise<void>) => void task.catch(ignore)
 
@@ -61,6 +80,14 @@ export class Party {
   transfer!: Transfer
   private control!: MessageAction<JsonValue>
   private timeline!: MessageAction<JsonValue>
+  private subtitleWire!: MessageAction<JsonValue>
+  readonly captions = new Captions()
+  private subtitleAt = 0
+  private subtitleKey = ''
+  private subtitleSeq = 0
+  audioChoices: AudioChoice[] = []
+  selectedAudio?: number
+  private restore?: { position: number; active: boolean; playing: boolean }
   private timers: number[] = []
   private events = new AbortController()
   private seen = new Set<string>()
@@ -132,6 +159,28 @@ export class Party {
   private peerInterrupted = false
   private lastPong?: { at: number; rtt: number }
   private shared?: Report
+  preflight!: Preflight
+  voice!: Voice
+  private grant?: string
+  private typingAt = 0
+  private reconnecting = false
+  private reconnectAt = 0
+  private reconnectAttempts = 0
+  pauseOnStall = false
+  smart = false
+  private heldAt = 0
+  private lastHold = -Infinity
+  get holding() {
+    return this.host ? !!this.heldAt : !!this.state?.holding
+  }
+  get allowsControl() {
+    return this.host ? !!this.grant : !!this.state?.control
+  }
+  get canControl() {
+    return (
+      this.host || (this.allowsControl && this.active && !this.failedAt && !this.generationError)
+    )
+  }
   private retriesAtLastSample = 0
   private retryUntil = 0
   down = 0
@@ -147,7 +196,7 @@ export class Party {
     this.host = !opts.invite
     this.follower = new Follower(video)
   }
-  async open() {
+  private async connect() {
     // The default ephemeral identity is reused within a tab. Give each new
     // room its own host identity, including when the same tab hosts again.
     let invite = this.opts.invite
@@ -191,6 +240,26 @@ export class Party {
     })
     this.timeline = this.room.makeAction<JsonValue>('wp1-state', { roles: 'admin' })
     this.control = this.room.makeAction<JsonValue>('wp1-control')
+    this.subtitleWire = this.room.makeAction<JsonValue>('wp-text', { roles: 'admin' })
+    this.subtitleWire.onReceive(
+      ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength <= 48000,
+    )
+    this.subtitleWire.onMessage((data, { userId, roles }) => {
+      if (
+        !this.host &&
+        userId === this.admin &&
+        roles.includes('admin') &&
+        record(data) &&
+        this.media &&
+        data.media === this.media &&
+        data.gen === this.gen &&
+        integer(data.seq) &&
+        data.seq >= this.subtitleSeq
+      ) {
+        this.subtitleSeq = data.seq
+        this.captions.receive(data.tracks)
+      }
+    })
     const self = await this.room.getSelf()
     if (this.closed) return
     if (this.host) {
@@ -199,6 +268,10 @@ export class Party {
       this.link = inviteUrl(location.origin + location.pathname, invite)
     }
     this.me = self.userId
+    this.voice = new Voice(this.room, (joined, talking, target) =>
+      this.msg({ type: 'voice', joined, talking }, target),
+    )
+    this.preflight = new Preflight(this.room, this.host, this.admin, () => this.active)
     this.transfer = new Transfer(this.host, this.me, this.admin, this.room)
     this.transfer.assist = this.opts.assist
     this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist, joinedAt: now() })
@@ -234,6 +307,9 @@ export class Party {
       const person = this.people.get(userId)
       if (person) this.event(person.name + ' left')
       this.people.delete(userId)
+      this.preflight.leave(userId)
+      this.voice.remove(userId)
+      for (const key of ['command', 'react', 'typing', 'voice']) this.limits.delete(key + userId)
       this.transfer.leave(userId)
       this.ready.delete(userId)
       this.requestedLead.delete(userId)
@@ -246,6 +322,10 @@ export class Party {
       if (this.host) this.send()
       this.ui.redraw()
     })
+  }
+  async open() {
+    await this.connect()
+    if (this.closed) return
     const options = { signal: this.events.signal }
     const v = this.video
     v.addEventListener(
@@ -292,6 +372,7 @@ export class Party {
           if (this.media) {
             this.mode = 'finished'
             this.send()
+            this.ui.finished?.()
           }
         },
         options,
@@ -305,7 +386,21 @@ export class Party {
       )
     }
     document.addEventListener('visibilitychange', () => this.refresh(), options)
-    window.addEventListener('online', () => this.refresh(), options)
+    window.addEventListener(
+      'online',
+      () => {
+        this.reconnectAt = now() + 600
+        this.refresh()
+      },
+      options,
+    )
+    window.addEventListener(
+      'offline',
+      () => {
+        if (!this.host && this.received) this.lost()
+      },
+      options,
+    )
     this.timers.push(
       window.setInterval(() => this.tick(), 65),
       window.setInterval(() => this.metrics(), 1000),
@@ -352,6 +447,9 @@ export class Party {
         this.shared = undefined
         this.event(name + ' joined')
         this.hello(user)
+        this.voice.sync(user)
+        this.preflight.join(user)
+        if (this.host) this.shareSubtitles(user)
       }
       if (this.host) {
         this.send()
@@ -361,12 +459,74 @@ export class Party {
       return
     }
     const person = this.people.get(user)
+    if (person && user !== this.me) {
+      if (
+        data.type === 'voice' &&
+        typeof data.joined === 'boolean' &&
+        typeof data.talking === 'boolean' &&
+        !this.limited('voice' + user, 15, 3000)
+      ) {
+        this.voice.member(user, data.joined, data.talking)
+        return
+      }
+      if (
+        data.type === 'reaction' &&
+        typeof data.emoji === 'string' &&
+        reactions.includes(data.emoji) &&
+        !this.limited('react' + user, 5, 3000)
+      ) {
+        this.ui.reaction?.(data.emoji, person.name)
+        return
+      }
+      if (
+        data.type === 'typing' &&
+        typeof data.on === 'boolean' &&
+        !this.limited('typing' + user, 6, 3000)
+      ) {
+        person.typingUntil = data.on ? now() + 3500 : 0
+        return
+      }
+      if (
+        data.type === 'transport' &&
+        this.host &&
+        this.grant &&
+        this.media &&
+        this.info &&
+        data.control === this.grant &&
+        data.session === this.session &&
+        data.media === this.media &&
+        data.gen === this.gen &&
+        integer(data.seq) &&
+        data.seq <= this.seq &&
+        this.seq - data.seq < 24 &&
+        !this.limited('command' + user, 5, 2000)
+      ) {
+        if (data.op === 'seek' && num(data.t, this.info.duration)) this.seek(data.t)
+        else if (
+          data.op === 'pause' &&
+          ['scheduled', 'playing', 'buffering', 'preparing'].includes(this.mode)
+        )
+          this.toggle()
+        else if (data.op === 'resume' && this.mode === 'paused') this.toggle()
+        return
+      }
+    }
     if (data.type === 'connection') {
       // Bind each report to the verified sender, never a supplied user ID.
       const at = now()
       if (!person || user === this.me || (person.report && at - person.report.at < 500)) return
       const report = readReport(data, at)
-      if (report) person.report = report
+      if (report) {
+        person.report = report
+        if (
+          report.stalled &&
+          this.mode === 'playing' &&
+          data.media === this.media &&
+          data.gen === this.gen
+        )
+          person.stalledAt ||= at
+        else person.stalledAt = undefined
+      }
       return
     }
     if (
@@ -382,6 +542,7 @@ export class Party {
       const id = user + data.id
       if (this.seen.has(id)) return
       this.seen.add(id)
+      person.typingUntil = 0
       if (this.seen.size > 400) this.seen.delete(this.seen.values().next().value!)
       this.ui.chat({
         name: person.name,
@@ -468,6 +629,7 @@ export class Party {
       this.event('Please wait a few seconds between messages.')
       return false
     }
+    this.typing(false)
     this.msg({ type: 'chat', id: token(), text: body })
     this.ui.chat({
       name: this.opts.name,
@@ -477,6 +639,45 @@ export class Party {
       time: new Date(),
     })
     return true
+  }
+  setViewerControl(on: boolean) {
+    if (!this.host || this.closed) return
+    this.grant = on ? token() : undefined
+    this.send()
+  }
+  private command(op: 'pause' | 'resume' | 'seek', t = 0) {
+    const s = this.state
+    if (!this.host && this.canControl && s?.control)
+      this.msg(
+        {
+          type: 'transport',
+          op,
+          t,
+          control: s.control,
+          session: s.session,
+          media: s.media,
+          gen: s.gen,
+          seq: s.seq,
+        },
+        this.admin,
+      )
+  }
+  react(emoji: string) {
+    if (this.closed || !reactions.includes(emoji) || this.limited('react' + this.me, 5, 3000))
+      return
+    this.msg({ type: 'reaction', emoji })
+    this.ui.reaction?.(emoji, this.opts.name)
+  }
+  typing(on: boolean) {
+    if (
+      this.closed ||
+      !this.me ||
+      (!on && !this.typingAt) ||
+      (on && this.typingAt && now() - this.typingAt < 1100)
+    )
+      return
+    this.typingAt = on ? now() : 0
+    this.msg({ type: 'typing', on })
   }
   private resetClock() {
     this.clock.samples = []
@@ -506,12 +707,36 @@ export class Party {
   private lost() {
     if (this.failedAt) return
     this.failedAt = now()
+    this.voice.talk(false)
+    this.reconnectAt = now() + 3000
     this.video.pause()
     this.transfer.clear()
     this.reader?.close()
     this.reader = undefined
     this.resetClock()
     this.event('Host disconnected. Trying to reconnect…')
+  }
+  private async reconnect() {
+    this.reconnecting = true
+    const listen = this.voice.joined
+    this.reconnectAt = now() + Math.min(9000, 4000 * 2 ** this.reconnectAttempts++)
+    try {
+      this.voice.close()
+      this.preflight.close()
+      this.transfer.clear()
+      await this.room.leave()
+      if (this.closed) return
+      this.people.clear()
+      this.limits.clear()
+      await this.connect()
+      if (this.closed) return
+      if (listen) this.voice.join()
+      this.refresh()
+    } catch {
+      this.network = 'Reconnecting to the room…'
+    } finally {
+      this.reconnecting = false
+    }
   }
   get offline() {
     return this.failedAt ? Math.max(0, Math.ceil((GRACE - now() + this.failedAt) / 1000)) : 0
@@ -534,11 +759,13 @@ export class Party {
     const paused = s.mode === 'paused' && this.state?.mode !== 'paused'
     if (this.failedAt) this.event('Host reconnected')
     this.failedAt = 0
+    this.reconnectAttempts = 0
     this.state = s
     this.received = now()
     this.network = ''
     this.mode = s.mode
     this.media = s.media
+    this.captions.follow(s.media)
     this.gen = s.gen
     if (changed) {
       this.reader?.close()
@@ -555,6 +782,9 @@ export class Party {
       this.retryUntil = 0
       this.retriesAtLastSample = this.transfer.retries
       this.lastHealth = 0
+      this.subtitleSeq = 0
+      this.captions.remote = []
+      if (this.media) this.preflight.cancel()
     }
     // The first encoded fragment confirms the encoder's actual AVC level.
     // Don't reject the requested profile before the bytes are available.
@@ -649,6 +879,8 @@ export class Party {
       .sort()
     const s: Snapshot = {
       v: 1,
+      ...(this.grant ? { control: this.grant } : {}),
+      ...(this.heldAt ? { holding: true } : {}),
       session: this.session,
       media: this.media,
       seq: ++this.seq,
@@ -668,9 +900,52 @@ export class Party {
     this.transfer.state(s, t, 0)
     skip(this.timeline.send(s))
   }
-  select(file: VideoSource) {
+  shareSubtitles(target?: string) {
+    if (!this.host || !this.active || this.closed) return
+    const tracks = this.captions.window(this.position)
+    const key = JSON.stringify([this.gen, tracks])
+    if (!target && key === this.subtitleKey && now() - this.subtitleAt < 4500) return
+    if (!target) {
+      this.subtitleKey = key
+      this.subtitleAt = now()
+    }
+    if (tracks.length || this.subtitleSeq)
+      skip(
+        this.subtitleWire.send(
+          { tracks, gen: this.gen, media: this.media, seq: ++this.subtitleSeq },
+          { target },
+        ),
+      )
+  }
+  changeAudio(index: number) {
+    if (
+      !this.host ||
+      this.loading ||
+      !this.sourceFile ||
+      index === this.selectedAudio ||
+      !this.audioChoices.some((x) => x.index === index && x.supported)
+    )
+      return
+    this.select(this.sourceFile, index)
+  }
+  select(file: VideoSource, selected?: number) {
     if (!this.host || this.closed) return
-    this.stop()
+    const switching = selected !== undefined && file === this.sourceFile
+    const restore = switching
+      ? {
+          position: this.position,
+          active: this.active,
+          playing: this.active && !['paused', 'finished'].includes(this.mode),
+        }
+      : undefined
+    const quality = this.quality,
+      smart = this.smart
+    this.stop(switching)
+    if (restore) {
+      this.restore = restore
+      this.quality = quality
+      this.smart = smart
+    }
     this.sourceFile = file
     this.loading = true
     this.loadingSince = now()
@@ -688,6 +963,10 @@ export class Party {
         error?: string
         actionable?: boolean
         dolby?: 'ac3' | 'eac3'
+        choices?: AudioChoice[]
+        selected?: number
+        subtitles?: { id: string; label: string }[]
+        cues?: CaptionBlock[]
         info?: Info
         p?: Piece
         preview?: Piece
@@ -708,7 +987,11 @@ export class Party {
           return
         }
         this.info = data.info
+        this.audioChoices = data.choices ?? []
+        this.selectedAudio = data.selected
+        this.captions.embedded = (data.subtitles ?? []).map((x) => ({ ...x, cues: [] }))
         this.dolby = data.dolby
+        this.preflight.preview(streamProfile(this.info, this.quality))
         const current = data.info
         // A positive MSE probe only says the container and codecs are accepted.
         // Ask the device about this particular resolution and decode rate too.
@@ -749,8 +1032,15 @@ export class Party {
           if (this.reader) this.localParts.set(data.p.meta.n, data.p)
         } else this.publish(data.p)
       }
+      if (
+        data.cues &&
+        (data.info || data.generation === this.gen || data.generation === this.localGen)
+      ) {
+        this.captions.insert(data.cues, this.position)
+        this.shareSubtitles()
+      }
     }
-    this.detach = startWorker(w, file, { audioCodecs: supportedAudio() })
+    this.detach = startWorker(w, file, { audioCodecs: supportedAudio(), selected })
     this.ui.redraw()
   }
   private publish(p: Piece) {
@@ -764,15 +1054,28 @@ export class Party {
   setQuality(choice: Quality) {
     if (!this.host || !this.info || this.loading || this.closed) return
     this.quality = choice
+    if (choice.mode === 'original') this.smart = false
+    this.preflight.preview(streamProfile(this.info, choice))
     this.notice = ''
     if (this.active) {
       const t = this.position
       const playing = this.mode !== 'paused' && this.mode !== 'finished'
       this.mode = 'paused'
       this.video.pause()
-      this.reset(playing, t)
+      this.reset(playing, t, false)
     }
     this.ui.redraw()
+  }
+  setSmart(value: boolean) {
+    if (!this.host || !this.info) return
+    this.smart = value
+    this.setQuality(
+      value && this.quality.mode === 'original'
+        ? quality('auto')
+        : !value && this.quality.mode === 'auto'
+          ? quality('720')
+          : this.quality,
+    )
   }
   private cancelEncoding() {
     this.encoder?.close()
@@ -791,6 +1094,8 @@ export class Party {
       },
       (reason) => this.encodingFailed(reason),
       learned,
+      this.smart,
+      this.selectedAudio,
     )
   }
   private encodingFailed(reason: string) {
@@ -901,10 +1206,13 @@ export class Party {
       lead: this.lead,
     })
   }
-  private reset(playing: boolean, t = this.position) {
+  private reset(playing: boolean, t = this.position, keepRate = true) {
+    this.heldAt = 0
+    for (const person of this.people.values()) person.stalledAt = undefined
+    this.preflight.cancel()
     this.gen++
     this.localGen = this.gen
-    const learned = this.encoder?.auto
+    const learned = keepRate ? this.encoder?.auto : undefined
     this.cancelEncoding()
     this.transfer.clear()
     this.preview = undefined
@@ -924,7 +1232,12 @@ export class Party {
     this.fill()
   }
   toggle() {
-    if (!this.host || !this.info || !this.init || this.loading) return
+    if (!this.host) {
+      if (this.mode !== 'finished') this.command(this.mode === 'paused' ? 'resume' : 'pause')
+      return
+    }
+    if (!this.info || !this.init || this.loading) return
+    this.heldAt = 0
     if (['playing', 'scheduled', 'preparing', 'buffering'].includes(this.mode)) {
       this.mode = 'paused'
       this.encodingHold = false
@@ -949,6 +1262,11 @@ export class Party {
     }
   }
   seek(t: number) {
+    if (!this.host) {
+      if (this.info && Number.isFinite(t))
+        this.command('seek', Math.max(0, Math.min(t, this.info.duration)))
+      return
+    }
     if (!this.host || !this.info || !Number.isFinite(t)) return
     const playing = ['playing', 'buffering', 'scheduled', 'preparing'].includes(this.mode)
     this.video.pause()
@@ -964,6 +1282,14 @@ export class Party {
   private broadcast() {
     const time = now()
     this.feedLocal()
+    if (this.restore && !this.loading && this.pendingStart === undefined && this.info) {
+      const restore = this.restore
+      this.restore = undefined
+      if (restore.active) {
+        this.media = token()
+        this.reset(restore.playing, restore.position)
+      } else this.seek(restore.position)
+    }
     if ((this.loading || this.pendingStart !== undefined) && time - this.loadingSince > 20000) {
       this.fail(
         this.remote
@@ -974,6 +1300,32 @@ export class Party {
     }
     if (time - this.lastSend >= 960) this.send()
     if (!this.media) return
+    if (this.heldAt) {
+      const refilling = [...this.people.values()].some((p) => {
+        const r = recentReport(p.report, time)
+        return r?.buffer !== undefined && r.buffer < 4
+      })
+      if (
+        !this.pauseOnStall ||
+        time - this.heldAt > 12000 ||
+        (!refilling && time - this.heldAt > 1500)
+      )
+        this.toggle()
+    } else if (
+      this.pauseOnStall &&
+      this.mode === 'playing' &&
+      time - this.lastHold > 30000 &&
+      this.info &&
+      this.position + 5 < this.info.duration &&
+      [...this.people.values()].some(
+        (p) => p.stalledAt && time - p.stalledAt >= 4000 && p.report && time - p.report.at < 4500,
+      )
+    ) {
+      this.heldAt = this.lastHold = time
+      this.mode = 'paused'
+      this.video.pause()
+      this.send()
+    }
     this.target = this.position
     if (this.state) this.transfer.state(this.state, this.target, 0)
     if (time - this.lastFill > 420) this.fill()
@@ -1057,6 +1409,16 @@ export class Party {
       this.ui.end('The host disconnected. Ask for a new invite.')
       return
     }
+    if (this.reconnecting) return
+    if (
+      this.failedAt &&
+      time >= this.reconnectAt &&
+      navigator.onLine &&
+      !this.room.getUsers()[this.admin]
+    ) {
+      void this.reconnect()
+      return
+    }
     if (Math.abs(Date.now() - this.lastWall - (time - this.lastClock)) > 1500 && this.lastClock)
       this.refresh()
     this.lastClock = time
@@ -1107,18 +1469,47 @@ export class Party {
       lowBuffer: playing && this.lowBuffer,
       retrying: playing && at < this.retryUntil,
     })
-    return { ...health, ping }
+    const buffer =
+      !this.host && this.active && !this.offline && !this.error
+        ? Math.min(
+            120,
+            Math.round(
+              bufferAt(this.video, this.follower.buffering ? this.target : this.video.currentTime) *
+                10,
+            ) / 10,
+          )
+        : undefined
+    return {
+      ...health,
+      ping,
+      buffer,
+      stalled: playing && this.follower.buffering && this.follower.stressed,
+    }
   }
   private shareConnection() {
     if (this.people.size < 2) return
-    const { label, ping } = this.connection
+    const { label, ping, buffer, stalled } = this.connection
     const at = now()
-    if (this.shared?.label === label && this.shared.ping === ping && at - this.shared.at < 4000)
+    if (
+      this.shared?.label === label &&
+      this.shared.ping === ping &&
+      this.shared.buffer === buffer &&
+      this.shared.stalled === stalled &&
+      at - this.shared.at < 4000
+    )
       return
-    this.shared = { label, ping, at }
-    this.msg({ type: 'connection', label, ping })
+    this.shared = { label, ping, at, buffer, stalled }
+    this.msg({
+      type: 'connection',
+      label,
+      ping,
+      ...(buffer !== undefined ? { buffer, stalled, media: this.media, gen: this.gen } : {}),
+    })
   }
   private metrics() {
+    if (this.closed || this.reconnecting) return
+    this.preflight.tick()
+    if (this.host && this.active) this.shareSubtitles()
     const x = this.transfer,
       sample = this.measure
     const factor = 0.008 / Math.max(1, now() - sample.at)
@@ -1183,11 +1574,21 @@ export class Party {
     this.error = why
     this.ui.redraw()
   }
-  stop() {
+  stop(keepFile = false) {
+    this.preflight?.cancel()
+    this.preflight?.preview()
+    this.heldAt = 0
+    this.smart = false
     this.cancelEncoding()
     this.detach?.()
     this.detach = undefined
-    if (this.sourceFile && !(this.sourceFile instanceof File)) this.sourceFile.close()
+    if (!keepFile && this.sourceFile && !(this.sourceFile instanceof File)) this.sourceFile.close()
+    this.captions.reset(keepFile)
+    this.subtitleSeq = 0
+    this.subtitleKey = ''
+    this.restore = undefined
+    this.audioChoices = []
+    this.selectedAudio = undefined
     this.sourceFile = undefined
     this.dolby = undefined
     this.quality = original
@@ -1224,6 +1625,8 @@ export class Party {
       this.mode = 'ended'
       this.send()
     }
+    this.voice?.close()
+    this.preflight?.close()
     this.closed = true
     this.events.abort()
     this.timers.forEach(clearInterval)

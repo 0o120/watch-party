@@ -35,6 +35,7 @@
     "fixture": "node scripts/fixture.mjs",
     "fixture:opus": "node scripts/opus-fixture.mjs",
     "fixture:dolby": "node scripts/dolby-fixture.mjs",
+    "fixture:room": "node scripts/room-fixture.mjs",
     "fixture:hdr": "node scripts/hdr-fixture.mjs"
   }
 }

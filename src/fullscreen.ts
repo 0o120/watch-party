@@ -95,7 +95,11 @@ export function fullscreenPlayer(stage: HTMLElement, video: HTMLVideoElement) {
   })
   document.addEventListener('keydown', (event) => {
     if (!active()) return
-    if (event.key === 'Escape' && stage.classList.contains('expanded')) {
+    if (
+      event.key === 'Escape' &&
+      stage.classList.contains('expanded') &&
+      !document.querySelector('dialog[open]')
+    ) {
       exit()
       return
     }

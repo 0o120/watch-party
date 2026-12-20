@@ -18,6 +18,8 @@ import { detectHdr } from './hdr'
 import { readBytes, type WorkerSource } from './media-source'
 import { aacStream, dolbyCodec } from './aac'
 import { aac } from './quality'
+import { mkvText } from './mkv-text'
+import { clean } from './protocol'
 
 export function mediaSource(file: WorkerSource) {
   const maxCacheSize = 8 * 1024 * 1024
@@ -60,12 +62,19 @@ export function join(parts: Uint8Array[], max: number) {
   return bytes
 }
 
-export async function findAudio(input: Input, supported: string[], firstOnly = false) {
+export async function findAudio(
+  input: Input,
+  supported: string[],
+  firstOnly = false,
+  selected?: number,
+) {
   const all = await input.getAudioTracks()
   // Match the MP4Box path's choice of the first audio stream.
-  const tracks = firstOnly ? all.slice(0, 1) : all
+  const tracks =
+    selected !== undefined ? all.slice(selected, selected + 1) : firstOnly ? all.slice(0, 1) : all
   if (!tracks.length) return
-  const primary = firstOnly ? tracks[0] : await input.getPrimaryAudioTrack()
+  const primary =
+    firstOnly || selected !== undefined ? tracks[0] : await input.getPrimaryAudioTrack()
   const names = new Set<string>()
   const ordered = primary ? [primary, ...tracks.filter((t) => t !== primary)] : tracks
   let fallback
@@ -79,7 +88,14 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
     // The MSE MIME parameter for MP3 in an MP4 container is an MPEG-4 object type.
     const param = codec === 'mp3' ? 'mp4a.6B' : await track.getCodecParameterString()
     if (!param || !/^[\w.-]+$/.test(param)) continue
-    const audio = { track, codec, config, param, sink: new EncodedPacketSink(track) }
+    const audio = {
+      track,
+      index: all.indexOf(track),
+      codec,
+      config,
+      param,
+      sink: new EncodedPacketSink(track),
+    }
     // Prefer a widely supported alternate over platform-specific surround sound.
     if (codec === 'aac' || codec === 'opus') return audio
     if (dolbyCodec(codec)) dolby ??= audio
@@ -95,7 +111,13 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
   )
 }
 
-export async function openRemux(file: WorkerSource, supportedAudio: string[], mp4: boolean) {
+export type AudioChoice = { index: number; label: string; supported: boolean }
+export async function openRemux(
+  file: WorkerSource,
+  supportedAudio: string[],
+  mp4: boolean,
+  selected?: number,
+) {
   const input = new Input({
     formats: [mp4 ? MP4 : MATROSKA],
     source: mediaSource(file),
@@ -107,7 +129,38 @@ export async function openRemux(file: WorkerSource, supportedAudio: string[], mp
   const config = await track.getDecoderConfig()
   const param = await track.getCodecParameterString()
   if (!config || !param || !/^[\w.]+$/.test(param)) throw new Error('Missing video configuration.')
-  const audio = await findAudio(input, supportedAudio, mp4)
+  const tracks = await input.getAudioTracks()
+  const choices: AudioChoice[] = await Promise.all(
+    tracks.slice(0, 64).map(async (t, index) => {
+      const codec = await t.getCodec()
+      const language = await t.getLanguageCode()
+      const name = clean((await t.getName()) ?? '').slice(0, 64)
+      let label = language
+      if (language && language !== 'und') {
+        try {
+          label = new Intl.DisplayNames(['en'], { type: 'language' }).of(language) ?? language
+        } catch {
+          /* Legacy language code */
+        }
+      }
+      return {
+        index,
+        label: [
+          String(index + 1),
+          name,
+          label === 'und' || name.toLowerCase() === label.toLowerCase() ? '' : label,
+          codec?.toUpperCase() ?? 'Unknown',
+        ]
+          .filter(Boolean)
+          .join(' · '),
+        supported:
+          !!codec &&
+          supportedAudio.includes(dolbyCodec(codec) ? 'aac' : codec) &&
+          !!(await t.getDecoderConfig().catch(() => null)),
+      }
+    }),
+  )
+  const audio = await findAudio(input, supportedAudio, mp4 && tracks.length === 1, selected)
   const dolby = audio && dolbyCodec(audio.codec) ? audio.codec : undefined
   const audioFailure = (error: unknown): never => {
     if (error instanceof Error && error.cause === 'remote') throw error
@@ -124,6 +177,7 @@ export async function openRemux(file: WorkerSource, supportedAudio: string[], mp
   // Audio preroll can give the first video frame a positive timestamp.
   // Anchor remuxed files to that picture for preview and every viewer.
   const origin = first.timestamp
+  const captions = mp4 ? undefined : await mkvText(file, origin).catch(() => undefined)
   const duration = ((await input.getDurationFromMetadata()) ?? 0) - origin
   if (!(duration > 0 && duration <= 604800))
     throw new Error('This file needs a valid duration. Remux it locally first.')
@@ -253,9 +307,13 @@ export async function openRemux(file: WorkerSource, supportedAudio: string[], mp
       }
     await output.finalize()
     if (!current()) return
+    const cues = await captions
+      ?.read(packets[0].sequenceNumber, key?.sequenceNumber ?? file.size, current)
+      .catch(() => [])
+    if (!current()) return
     const n = cursor.n
     cursor = { generation, n: n + 1, key: end >= duration ? null : key, audio: sound }
-    return { n, start, end, init: join(init, 1024 * 1024), bytes: join(frames, MAX_FRAGMENT) }
+    return { n, start, end, cues, init: join(init, 1024 * 1024), bytes: join(frames, MAX_FRAGMENT) }
   }
-  return { info, read, dolby }
+  return { info, read, dolby, choices, selected: audio?.index, subtitles: captions?.labels }
 }

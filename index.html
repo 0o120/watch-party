@@ -30,7 +30,19 @@
         </button>
       </div>
       <div class="row" id="roomTools" hidden>
-        <button class="primary" id="copy" hidden>
+        <button
+          id="queueButton"
+          class="quiet"
+          aria-label="Playback queue"
+          title="Playback queue"
+          hidden
+        >
+          <i data-lucide="list-video"></i><span>Queue</span><b id="queueCount" hidden></b>
+        </button>
+        <button id="roomSettings" class="icon" title="Room settings" aria-label="Room settings">
+          <i data-lucide="settings-2"></i>
+        </button>
+        <button class="primary" id="copy" aria-label="Copy invite" hidden>
           <i data-lucide="link-2"></i><span>Copy invite</span>
         </button>
         <button id="leave"><i data-lucide="log-out"></i><span>Leave</span></button>
@@ -126,6 +138,7 @@
             <input
               id="file"
               type="file"
+              multiple
               accept="video/mp4,video/x-matroska,video/matroska,.mp4,.m4v,.mkv"
               hidden
             />
@@ -151,6 +164,10 @@
               <i data-lucide="play"></i>
             </button>
             <span id="status" role="status" hidden></span>
+            <div id="subtitles" dir="auto" hidden></div>
+            <div id="overlayChat"></div>
+            <div id="reactionLayer" aria-hidden="true"></div>
+            <button id="resume" hidden></button>
           </div>
           <div id="controls" hidden>
             <input type="range" id="scrub" aria-label="Seek" min="0" max="1" value="0" step=".01" />
@@ -184,6 +201,12 @@
               <span class="spacer"></span>
               <button id="sync" class="quiet" title="Rejoin live position">
                 <i data-lucide="radio"></i>Sync
+              </button>
+              <button id="fullReact" class="icon" aria-label="Send reaction" title="Send reaction">
+                <i data-lucide="smile-plus"></i>
+              </button>
+              <button id="cc" class="icon" aria-label="Subtitles" title="Subtitles">
+                <i data-lucide="captions"></i>
               </button>
               <button
                 id="adjust"
@@ -276,6 +299,17 @@
           </div>
           <p id="qualityHint" role="status"></p>
           <p id="hdrHint" hidden></p>
+          <div class="quality-row" id="tracksRow" hidden>
+            <label for="track">Audio track</label
+            ><select id="track"></select>
+          </div>
+          <div id="checkRow">
+            <span id="compatibility" role="status"></span>
+            <button id="speedTest" class="quiet" title="Send up to 960 KB of test data per viewer">
+              <i data-lucide="activity"></i><span>Test upload</span>
+            </button>
+          </div>
+          <p id="speedResult" hidden></p>
         </section>
         <div class="under">
           <div id="summary" class="row">
@@ -289,6 +323,8 @@
             </div>
           </div>
           <div id="spec" hidden></div>
+          <div id="permission" hidden></div>
+          <div id="upNext" hidden><span></span><button id="skipNext">Play next</button></div>
           <div role="alert" id="warning" hidden></div>
           <details id="details">
             <summary>
@@ -330,6 +366,22 @@
               tabindex="0"
             ></div>
             <div id="empty"><i data-lucide="messages-square"></i>Say hello to the room</div>
+            <div id="voiceBar" hidden>
+              <button id="enableMic">Enable mic</button>
+              <button id="talk" hidden>Hold to talk</button>
+              <button id="voiceSettings" class="icon" aria-label="Voice settings">
+                <i data-lucide="settings-2"></i>
+              </button>
+              <button id="voiceSound" hidden>Enable sound</button>
+              <span id="voiceError" role="status"></span>
+            </div>
+            <div id="social">
+              <button class="quiet" id="react"><i data-lucide="smile-plus"></i>React</button>
+              <button class="quiet" id="voice">
+                <i data-lucide="headphones"></i><span>Join voice</span>
+              </button>
+              <span id="typing" role="status"></span>
+            </div>
             <div id="composerSlot">
               <button id="latest" hidden>New messages ↓</button>
               <div id="typeBar">
@@ -371,6 +423,96 @@
         <button class="icon close" aria-label="Close"><i data-lucide="x"></i></button>
       </form>
       <h2 id="heading"></h2>
+      <section id="preferences" hidden>
+        <div id="hostOptions">
+          <label class="check"
+            ><input type="checkbox" id="viewerControl" />Allow viewer controls</label
+          >
+          <p>
+            Viewers can pause, resume and seek during a broadcast. Only you can start a movie or
+            change the queue.
+          </p>
+          <label class="check"
+            ><input type="checkbox" id="pauseOnStall" />Pause for sustained buffering</label
+          >
+          <p>Wait up to 12 seconds for a stalled viewer to refill. You can resume sooner.</p>
+          <label class="check"><input type="checkbox" id="smartBitrate" />Adaptive bitrate</label>
+          <p id="smartHint">
+            Lower the bitrate under pressure. Original switches to Auto. Fixed settings become upper
+            limits.
+          </p>
+          <label class="check"
+            ><input type="checkbox" id="remember" checked />Remember playback positions</label
+          >
+          <p>Offer to resume on this device. Turn off to clear saved positions.</p>
+        </div>
+        <label class="check"
+          ><input id="showChat" type="checkbox" checked />Show messages in fullscreen</label
+        >
+        <label class="check"
+          ><input id="showReactions" type="checkbox" checked />Show floating reactions</label
+        >
+        <label class="check"
+          ><input id="awake" type="checkbox" checked />Keep screen awake while playing</label
+        >
+        <p id="wakeState"></p>
+        <button class="primary done">Done</button>
+      </section>
+      <section id="queuePanel" hidden>
+        <div id="currentTitle"></div>
+        <ol id="queueItems"></ol>
+        <input
+          type="file"
+          id="queueFiles"
+          multiple
+          accept="video/mp4,video/x-matroska,.mp4,.m4v,.mkv"
+          hidden
+        />
+        <button id="enqueue"><i data-lucide="folder-open"></i>Add files</button>
+        <form id="queueForm" class="row" autocomplete="off">
+          <input
+            type="url"
+            id="queueUrl"
+            placeholder="Direct video URL"
+            aria-label="Queue video URL"
+            required
+          />
+          <button>Add URL</button>
+        </form>
+        <label class="check"
+          ><input type="checkbox" checked id="autoNext" />Play next automatically</label
+        >
+        <p>Queued videos stay private until played. Only the host can see this list.</p>
+        <p id="queueError" role="alert"></p>
+        <button class="primary" id="playNext">Play next</button>
+      </section>
+      <section id="captionPanel" hidden>
+        <label for="subtitleTrack">Subtitle track</label>
+        <select id="subtitleTrack">
+          <option value="">Off</option>
+        </select>
+        <input type="file" id="subtitleFile" accept=".srt,.vtt,text/vtt" hidden />
+        <button id="addSub"><i data-lucide="file-video"></i>Open SRT or VTT</button>
+        <p id="subHint"></p>
+        <p id="subError" role="status"></p>
+        <label for="subSize">Text size <output id="sizeValue">100%</output></label>
+        <input id="subSize" type="range" min="60" max="200" step="10" value="100" />
+        <label for="subDelay">Subtitle delay in seconds</label>
+        <input id="subDelay" type="number" min="-5" max="5" value="0" step="0.1" />
+        <button class="quiet" id="clearSubs">Remove imported subtitles</button>
+        <button class="primary done">Done</button>
+      </section>
+      <section id="voicePanel" hidden>
+        <p>
+          Voice connects only people who join. Listen without a microphone, or enable yours to talk.
+          The app never records voice.
+        </p>
+        <label class="check"><input id="push" type="checkbox" checked />Push to talk</label>
+        <p>Hold the talk button or V to speak. Turning this off gives you a mute button.</p>
+        <button id="disableMic">Turn off microphone</button>
+        <button class="primary done">Done</button>
+      </section>
+      <section id="reactionPanel" hidden><div id="reactions"></div></section>
       <section id="about" hidden>
         <h3>Host a movie night</h3>
         <p>

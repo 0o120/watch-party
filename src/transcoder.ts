@@ -22,9 +22,11 @@ export class Transcoder {
     private ready: (init: Piece | undefined, fragment: Piece) => void,
     private fail: (why: string) => void,
     learned?: AutoRate,
+    smart = false,
+    private selected?: number,
   ) {
     this.profile = streamProfile(source, quality)
-    if (quality.mode === 'auto') {
+    if (quality.mode === 'auto' || smart) {
       this.auto = learned ?? new AutoRate(this.profile.mbps)
       this.profile.mbps = this.auto.rate
       this.profile.adaptive = true
@@ -80,6 +82,7 @@ export class Transcoder {
       mbps,
       software: this.software,
       audioCodecs: supportedAudio(),
+      selected: this.selected,
     })
   }
   close() {

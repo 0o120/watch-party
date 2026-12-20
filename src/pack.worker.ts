@@ -46,24 +46,38 @@ function run(track: Track): Run {
 }
 const pts = (r: Run, i: number) => r.samples[i].cts / r.scale + r.offset
 
-async function startRemux(blob: WorkerSource, audioCodecs: string[], mp4: boolean) {
+async function startRemux(
+  blob: WorkerSource,
+  audioCodecs: string[],
+  mp4: boolean,
+  selected?: number,
+) {
   const { openRemux } = await import('./matroska')
-  remux = await openRemux(blob, audioCodecs, mp4)
+  remux = await openRemux(blob, audioCodecs, mp4, selected)
   const first = await remux.read(0, -1, 2, () => true)
   if (!first) throw new Error('No playable video found.')
   const p = await piece(0, 0, 0, first.init)
   const preview = await piece(1, first.start, first.end, first.bytes)
   self.postMessage(
-    { info: remux.info, dolby: remux.dolby, p, preview },
+    {
+      info: remux.info,
+      dolby: remux.dolby,
+      choices: remux.choices,
+      selected: remux.selected,
+      subtitles: remux.subtitles,
+      cues: first.cues,
+      p,
+      preview,
+    },
     { transfer: [p.bytes.buffer, preview.bytes.buffer] },
   )
 }
 
-async function open(blob: WorkerSource, audioCodecs: string[]) {
+async function open(blob: WorkerSource, audioCodecs: string[], selected?: number) {
   // Detect EBML by its signature. A file picker can supply a blank or incorrect MIME type.
   const header = await readBytes(blob, 0, 4)
   if (header.length === 4 && new DataView(header.buffer).getUint32(0) === 0x1a45dfa3)
-    return startRemux(blob, audioCodecs, false)
+    return startRemux(blob, audioCodecs, false, selected)
   if (blob instanceof File && /\.mkv$/i.test(blob.name)) fail('Missing or invalid MKV header.')
   source = blob
   let parsed: Movie | undefined
@@ -84,8 +98,13 @@ async function open(blob: WorkerSource, audioCodecs: string[]) {
   const movie = parsed as Movie
   const v = movie.videoTracks[0],
     a = movie.audioTracks[0]
-  if (!movie.isFragmented && v && a && /^(ac-3|ec-3)$/i.test(a.codec))
-    return startRemux(blob, audioCodecs, true)
+  if (
+    !movie.isFragmented &&
+    v &&
+    a &&
+    (movie.audioTracks.length > 1 || /^(ac-3|ec-3)$/i.test(a.codec))
+  )
+    return startRemux(blob, audioCodecs, true, selected)
   if (
     movie.isFragmented ||
     !v ||
@@ -221,7 +240,7 @@ async function pump() {
         if (group && gen === generation) {
           const p = await piece(group.n, group.start, group.end, group.bytes)
           if (gen === generation)
-            self.postMessage({ p, generation }, { transfer: [p.bytes.buffer] })
+            self.postMessage({ p, generation, cues: group.cues }, { transfer: [p.bytes.buffer] })
         }
         continue
       }
@@ -256,7 +275,7 @@ async function pump() {
 }
 export function handle({ data }: MessageEvent) {
   if (data.file) {
-    void open(data.file, data.audioCodecs).catch(report)
+    void open(data.file, data.audioCodecs, data.selected).catch(report)
     return
   }
   gen = data.generation

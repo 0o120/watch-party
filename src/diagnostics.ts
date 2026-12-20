@@ -1,4 +1,4 @@
-import { integer, record } from './protocol'
+import { integer, num, record } from './protocol'
 
 const units = ['B', 'KB', 'MB', 'GB']
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
@@ -27,7 +27,12 @@ const states = [
   'Offline',
 ] as const
 
-export type Reading = { label: (typeof states)[number]; ping: number | null }
+export type Reading = {
+  label: (typeof states)[number]
+  ping: number | null
+  buffer?: number
+  stalled?: boolean
+}
 export type Report = Reading & { at: number }
 export const REPORT_TTL = 12000
 
@@ -42,7 +47,14 @@ export function readReport(data: unknown, at: number): Report | undefined {
   if (!record(data) || !(data.ping === null || integer(data.ping, 60000))) return
   const label = states.find((state) => state === data.label)
   if (!label) return
-  return { label, ping: data.ping, at }
+  if (data.buffer !== undefined && !num(data.buffer, 120)) return
+  if (data.stalled !== undefined && typeof data.stalled !== 'boolean') return
+  return {
+    label,
+    ping: data.ping,
+    at,
+    ...(num(data.buffer) ? { buffer: data.buffer, stalled: data.stalled === true } : {}),
+  }
 }
 
 export function recentReport(report: Report | undefined, at: number) {

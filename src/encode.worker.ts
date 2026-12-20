@@ -25,6 +25,7 @@ type Start = {
   t: number
   audioCodecs: string[]
   software?: boolean
+  selected?: number
 }
 const unsupported =
   'This browser cannot encode this file as H.264. Choose Original or try another browser.'
@@ -86,7 +87,7 @@ function frameFor(
   }
 }
 
-async function open({ file, profile, t, audioCodecs, software }: Start) {
+async function open({ file, profile, t, audioCodecs, software, selected }: Start) {
   const config = await configuration(profile, software)
   const input = new Input({
     formats: [MP4, MATROSKA],
@@ -96,9 +97,9 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
   const track = isMkv ? await input.getPrimaryVideoTrack() : (await input.getVideoTracks())[0]
   if (!track || !(await track.canDecode()))
     throw new Error('This device cannot decode the source in WebCodecs. Choose Original.')
-  const audio = await findAudio(input, audioCodecs, !isMkv)
+  const audio = await findAudio(input, audioCodecs, !isMkv, selected)
   const origin =
-    isMkv || (audio && dolbyCodec(audio.codec))
+    isMkv || selected !== undefined || (audio && dolbyCodec(audio.codec))
       ? ((await new EncodedPacketSink(track).getFirstKeyPacket())?.timestamp ?? 0)
       : 0
   const { fps, duration, width, height } = profile

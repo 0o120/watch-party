@@ -39,6 +39,103 @@ async function probe(browser, scenario) {
   }
 }
 
+test('a revoked viewer grant and old seek generations cannot change the clock', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ h, a, start }) => {
+    await start()
+    await advancing(a, 0.3)
+    await h.evaluate(() => window.party.setViewerControl(true))
+    await a.waitForFunction(() => window.party.canControl)
+    await a.evaluate(() => {
+      const p = window.party
+      const { session, media, gen, seq, control } = p.state
+      window.old = { type: 'transport', op: 'seek', session, media, gen, seq, control, t: 61 }
+    })
+    await h.evaluate(() => window.party.setViewerControl(false))
+    await a.waitForFunction(() => !window.party.canControl)
+    const submit = () => a.evaluate(() => window.party.msg(window.old, window.party.admin))
+    await submit()
+    await delay(300)
+    expect((await frame(h)).t).toBeLessThan(10)
+    await h.evaluate(() => window.party.setViewerControl(true))
+    await a.waitForFunction(() => window.party.canControl)
+    await submit()
+    await delay(300)
+    expect((await frame(h)).t).toBeLessThan(10)
+    await a.evaluate(() => {
+      const p = window.party
+      window.old.control = p.state.control
+      p.seek(26)
+    })
+    await advancing(a, 26)
+    await submit()
+    await delay(400)
+    expect((await frame(h)).t).toBeLessThan(40)
+  })
+})
+
+test('viewer can rejoin the same active room after losing the data connection', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ a, h, start }) => {
+    await start()
+    await advancing(a, 1)
+    await a.evaluate(async () => {
+      const p = window.party
+      window.previousRoom = p.room
+      await p.room.leave()
+      p.lost()
+    })
+    await a.waitForFunction(
+      () => window.party.room !== window.previousRoom && window.party.offline === 0,
+      null,
+      { timeout: 17500 },
+    )
+    await advancing(a, 4)
+    await inSync([h, a], 2.1)
+    expect(await a.evaluate(() => window.ended)).toBeUndefined()
+  })
+})
+
+test('a sustained stall can pause and automatically resume the room only when enabled', async ({
+  browser,
+}) => {
+  await probe(browser, async ({ h, a, start }) => {
+    await start()
+    await advancing(a, 0.5)
+    await h.evaluate(() => {
+      window.party.pauseOnStall = true
+    })
+    await a.evaluate(() => {
+      const p = window.party
+      window.realConnection = p.shareConnection
+      p.shareConnection = () =>
+        p.msg({
+          type: 'connection',
+          label: 'Poor',
+          ping: 90,
+          stalled: true,
+          buffer: 0,
+          media: p.state.media,
+          gen: p.state.gen,
+        })
+    })
+    await delay(1500)
+    expect((await frame(h)).paused).toBe(false)
+    await h.waitForFunction(() => window.party.holding, null, { timeout: 8500 })
+    expect((await frame(h)).paused).toBe(true)
+    await a.evaluate(() => {
+      window.party.shareConnection = window.realConnection
+      window.party.shared = undefined
+    })
+    await h.waitForFunction(() => !window.party.holding && !window.party.video.paused, null, {
+      timeout: 8000,
+    })
+    await inSync([h, a], 2.1)
+  })
+})
+
 test('Auto lowers the stream target on a constrained upload without resetting the timeline', async ({
   browser,
 }) => {
@@ -283,19 +380,32 @@ test('repairs a browser-evicted range from verified cache without downloading ag
     await advancing(a, 1)
     await h.click('button')
     await inSync([h, a])
-    await a.waitForFunction(
+    // A pause at 1.004 s with 15 s of lead requires the entire 16–18 s
+    // fragment. Applying a time tolerance before choosing that fragment
+    // can mistake its first download for a repair of the 4–10 s gap.
+    await h.waitForFunction(
       () => {
         const p = window.party
+        const end = p.transfer.metas.get(p.last)?.end
+        return p.mode === 'paused' && end >= Math.min(p.info.duration, p.position + p.lead)
+      },
+      null,
+      { timeout: 8000 },
+    )
+    const last = await h.evaluate(() => window.party.last)
+    await a.waitForFunction(
+      (last) => {
+        const p = window.party
+        const end = p.transfer.metas.get(last)?.end
         return (
+          p.mode === 'paused' &&
           p.video.buffered.length &&
-          // A gap between arriving segments can briefly leave zero requests.
-          // Wait for the entire paused window before checking byte counts.
-          p.video.buffered.end(0) >= Math.min(p.info.duration, p.target + p.lastLead) - 0.01 &&
+          p.video.buffered.end(0) >= end - 0.01 &&
           !p.reader.working &&
           !p.transfer.requests.size
         )
       },
-      null,
+      last,
       { timeout: 8000 },
     )
     const before = await a.evaluate(async () => {

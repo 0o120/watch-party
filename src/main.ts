@@ -28,6 +28,10 @@ import {
   MessageCircle,
   MessagesSquare,
   Smile,
+  Headphones,
+  SmilePlus,
+  ListVideo,
+  Captions,
   SendHorizontal,
   X,
 } from 'lucide'
@@ -40,7 +44,10 @@ import { composer } from './composer'
 import { fullscreenPlayer } from './fullscreen'
 import { formatBytes, formatPing, recentReport, REPORT_TTL, type Reading } from './diagnostics'
 import { bufferAt, clean, inviteUrl, readInvite } from './protocol'
+import { $, field, show, text, button, label, tag, clock } from './dom'
+import { RoomUI } from './room-ui'
 import './style.css'
+import './room.css'
 
 createIcons({
   icons: {
@@ -72,34 +79,20 @@ createIcons({
     MessageCircle,
     MessagesSquare,
     Smile,
+    Headphones,
+    SmilePlus,
+    ListVideo,
+    Captions,
     SendHorizontal,
     X,
   },
 })
-const $ = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T
-const field = (id: string) => $<HTMLInputElement>(id)
-const show = (id: string, on = true) => ($(id).hidden = !on)
-function text(id: string, value: string) {
-  if ($(id).textContent !== value) $(id).textContent = value
-}
-function label(id: string, value: string) {
-  $(id).setAttribute('aria-label', value)
-  $(id).title = value
-}
-function button(id: string, value: string) {
-  $(id).querySelector('span')!.textContent = value
-}
-function tag(name: string, content: string, style = '') {
-  const el = document.createElement(name)
-  el.textContent = content
-  el.className = style
-  return el
-}
 const v = $<HTMLVideoElement>('film'),
   dlg = $<HTMLDialogElement>('dialog')
 const picture = pictureControls(v)
 const base = location.origin + location.pathname
 let party: Party | undefined
+let tools: RoomUI | undefined
 let joining = false
 let invite = readInvite(location.href, base)
 let turnConfig: Options['turn']
@@ -107,7 +100,17 @@ let unread = 0
 let scrolled = false
 let seeking = false
 let renderId = 0
-const peopleRows = new Map<string, { li: HTMLElement; status: HTMLElement; ping: HTMLElement }>()
+const peopleRows = new Map<
+  string,
+  {
+    li: HTMLElement
+    status: HTMLElement
+    ping: HTMLElement
+    reserve: HTMLElement
+    voice: HTMLElement
+    fit: HTMLElement
+  }
+>()
 let closedChat = false
 let copyTimer = 0
 let lastBuffer = 0
@@ -210,6 +213,8 @@ async function open(opts: Options) {
   try {
     const p = (party = new Party(v, opts, {
       chat: addLine,
+      reaction: (emoji, name) => tools?.reaction(emoji, name),
+      finished: () => tools?.library?.finished(),
       redraw: () => {
         if (party?.me) render()
       },
@@ -221,6 +226,7 @@ async function open(opts: Options) {
       new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 12000)),
     ])
     if (p !== party || !p.me) return
+    tools = new RoomUI(p, panel, render)
     show('lobby', false)
     show('lobbyTools', false)
     show('room')
@@ -252,6 +258,8 @@ async function open(opts: Options) {
 function leave(reason = '', keep = false) {
   const old = party
   party = undefined
+  tools?.close()
+  tools = undefined
   old?.close()
   picture.reset()
   if ('mediaSession' in navigator)
@@ -292,7 +300,11 @@ $('retry').onclick = () => {
 }
 $('leave').onclick = () => (party?.host ? panel('confirm', 'End the room for everyone?') : leave())
 $('end').onclick = () => leave('Room ended.')
-window.addEventListener('pagehide', () => party?.close())
+window.addEventListener('pagehide', () => {
+  tools?.close()
+  tools = undefined
+  party?.close()
+})
 window.addEventListener('pageshow', (e) => {
   if (e.persisted) leave('Reopen the invite to reconnect.', !!invite)
 })
@@ -326,7 +338,7 @@ function setupMediaSession(p: Party) {
         if (action === 'seekto' && ev.seekTime !== undefined) p.seek(ev.seekTime)
         if (action === 'seekforward' || action === 'seekbackward')
           p.seek(v.currentTime + (action === 'seekforward' ? 10 : -10))
-        if (action === 'stop') p.stop()
+        if (action === 'stop') tools?.library?.stop()
       })
     } catch {
       /* Browser-specific action support. */
@@ -362,7 +374,7 @@ $('browse').onclick = () => {
   field('file').click()
 }
 $('cancelUrl').onclick = () => dlg.close()
-$('cancelLoad').onclick = () => party?.stop()
+$('cancelLoad').onclick = () => tools?.library?.stop()
 field('videoUrl').oninput = () => {
   field('videoUrl').removeAttribute('aria-invalid')
   show('urlError', false)
@@ -382,7 +394,7 @@ $('urlForm').onsubmit = async (e) => {
       return
     }
     dlg.close()
-    p.select(source)
+    tools?.library?.select(source, 'Remote video · ' + new URL(input.value).hostname)
   } catch (error) {
     if (checking !== attempt || !dlg.open) return
     checking = undefined
@@ -394,8 +406,7 @@ $('urlForm').onsubmit = async (e) => {
   }
 }
 field('file').onchange = () => {
-  const file = field('file').files?.[0]
-  if (file) party?.select(file)
+  tools?.library?.files(Array.from(field('file').files ?? []))
   field('file').value = ''
 }
 const stage = $('stage')
@@ -408,10 +419,9 @@ stage.ondragleave = () => stage.classList.remove('drag')
 stage.ondrop = (e) => {
   e.preventDefault()
   stage.classList.remove('drag')
-  const file = e.dataTransfer?.files[0]
-  if (file && party?.host) party.select(file)
+  tools?.library?.files(Array.from(e.dataTransfer?.files ?? []))
 }
-$('stop').onclick = () => party?.stop()
+$('stop').onclick = () => tools?.library?.stop()
 const selector = $<HTMLSelectElement>('qualityMode')
 const hdrMode = $<HTMLSelectElement>('hdrMode')
 const resolution = $<HTMLSelectElement>('qualitySize')
@@ -565,12 +575,12 @@ document.addEventListener('keydown', (e) => {
     (e.target as HTMLElement)?.closest('input,select,textarea,button,summary,[contenteditable]')
   )
     return
-  if (e.key === ' ' && party.host) {
+  if (e.key === ' ' && party.canControl) {
     e.preventDefault()
     togglePlayback()
   }
-  if (e.key === 'ArrowLeft' && party.host) party.seek(v.currentTime - 10)
-  if (e.key === 'ArrowRight' && party.host) party.seek(v.currentTime + 10)
+  if (e.key === 'ArrowLeft' && party.canControl) party.seek(v.currentTime - 10)
+  if (e.key === 'ArrowRight' && party.canControl) party.seek(v.currentTime + 10)
   if (e.key.toLowerCase() === 'm') $('sound').click()
   if (e.key.toLowerCase() === 'f') $('full').click()
 })
@@ -606,6 +616,7 @@ new ResizeObserver(() => {
 }).observe(messages)
 function addLine(line: Line) {
   if (!party) return
+  tools?.message(line)
   const el = tag('div', '', line.name ? 'line' : 'event')
   if (line.name || messages.childElementCount >= 2) show('empty', false)
   if (line.name) {
@@ -642,15 +653,6 @@ for (const emoji of ['🍿', '🎬', '😂', '❤️', '😮', '👏', '🔥', '
   btn.onclick = () => draft.insert(emoji)
   $('picker').append(btn)
 }
-function clock(t: number) {
-  const s = Math.max(0, Math.floor(t || 0)),
-    pad = (n: number) => String(n).padStart(2, '0')
-  return (
-    (s >= 3600 ? Math.floor(s / 3600) + ':' + pad(Math.floor(s / 60) % 60) : Math.floor(s / 60)) +
-    ':' +
-    pad(s % 60)
-  )
-}
 function people(p: Party, mine: Reading) {
   text('count', String(p.people.size))
   for (const [id, row] of peopleRows) {
@@ -670,18 +672,43 @@ function people(p: Party, mine: Reading) {
       identity.append(name)
       if (id === p.me) identity.append(tag('small', 'You'))
       if (host) identity.append(tag('small', 'Host', 'badge'))
+      const voice = tag('small', '', 'voiceMark')
+      identity.append(voice)
       const status = tag('span', '', 'personHealth')
+      const reserve = tag('span', '', 'reserve')
+      const fit = tag('span', '', 'fit')
       const ping = tag('span', '', 'ping')
       ping.title = host ? 'Slowest measured round trip to a viewer' : 'Round trip to the host'
       const avatar = tag('span', Array.from(user.name)[0].toUpperCase(), 'avatar')
       avatar.setAttribute('aria-hidden', 'true')
-      li.append(avatar, identity, status, ping)
+      const metrics = tag('div', '', 'peerStats')
+      metrics.append(status, reserve, ping)
+      li.append(avatar, identity, metrics, fit)
       if (host) $('people').prepend(li)
       else $('people').append(li)
-      row = { li, status, ping }
+      row = { li, status, ping, reserve, voice, fit }
       peopleRows.set(id, row)
     }
     const reading = id === p.me ? mine : recentReport(user.report, at)
+    const reserve =
+      p.active && !host && reading?.buffer !== undefined
+        ? reading.buffer.toFixed(1) + ' s buffered'
+        : ''
+    if (row.reserve.textContent !== reserve) row.reserve.textContent = reserve
+    const member = id === p.me ? p.voice.joined : p.voice.members.has(id)
+    const talking = id === p.me ? p.voice.talking : p.voice.speakers.has(id)
+    const voice = member ? (talking ? 'Talking' : 'Voice') : ''
+    if (row.voice.textContent !== voice) row.voice.textContent = voice
+    row.voice.hidden = !member
+    const check = p.host && !host && p.info ? p.preflight.results.get(id) : undefined
+    const fit = check
+      ? ['Video · ' + check.fit, check.mbps === undefined ? '' : check.mbps.toFixed(1) + ' Mbps']
+          .filter(Boolean)
+          .join(' · ')
+      : ''
+    row.fit.dataset.state = check?.fit ?? ''
+    row.fit.hidden = !fit || (p.active && check?.fit === 'Supported')
+    if (row.fit.textContent !== fit) row.fit.textContent = fit
     const state = reading?.label ?? (at - user.joinedAt < REPORT_TTL ? 'Measuring' : 'Unavailable')
     if (row.status.dataset.state !== state) {
       row.status.textContent = state
@@ -771,6 +798,14 @@ function diagnostics(p: Party, buffer: number) {
 function render() {
   const p = party
   if (!p?.transfer) return
+  tools?.draw()
+  const control = p.canControl
+  if (!control) seeking = false
+  show('transport', control)
+  show('play', p.host || p.mode !== 'finished')
+  show('scrub', control)
+  show('progress', !control)
+  show('sync', !p.host && !control)
   const info = p.loading ? undefined : p.info,
     buffer = bufferAt(v, !p.host && p.follower.buffering ? p.target : v.currentTime)
   const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
@@ -823,20 +858,22 @@ function render() {
     )
     const status = preview
       ? 'Private preview'
-      : p.mode === 'paused'
-        ? p.host
-          ? 'Paused'
-          : 'Host paused'
-        : p.mode === 'finished'
-          ? 'Ended'
-          : p.mode === 'preparing' || p.mode === 'scheduled'
-            ? p.host && p.quality.mode !== 'original'
-              ? 'Encoding…'
-              : 'Preparing…'
-            : p.mode === 'buffering' ||
-                (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
-              ? 'Buffering…'
-              : 'Playing'
+      : p.holding
+        ? 'Waiting for buffer'
+        : p.mode === 'paused'
+          ? p.host
+            ? 'Paused'
+            : 'Host paused'
+          : p.mode === 'finished'
+            ? 'Ended'
+            : p.mode === 'preparing' || p.mode === 'scheduled'
+              ? p.host && p.quality.mode !== 'original'
+                ? 'Encoding…'
+                : 'Preparing…'
+              : p.mode === 'buffering' ||
+                  (p.mode === 'playing' && (v.readyState < 3 || (!p.host && p.follower.buffering)))
+                ? 'Buffering…'
+                : 'Playing'
     show('status', !p.error && !p.offline)
     text('status', status)
     $('status').classList.toggle('live', status === 'Playing')

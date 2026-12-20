@@ -99,6 +99,8 @@ export type Piece = { meta: Meta; bytes: Uint8Array<ArrayBuffer> }
 export type Mode =
   'idle' | 'preparing' | 'scheduled' | 'playing' | 'paused' | 'buffering' | 'finished' | 'ended'
 export type Snapshot = {
+  control?: string
+  holding?: boolean
   v: 1
   session: string
   media: string
@@ -125,6 +127,8 @@ export const clean = (s: string) => s.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ')
 export function validState(s: unknown): s is Snapshot {
   if (
     !record(s) ||
+    (s.control !== undefined && (typeof s.control !== 'string' || !id.test(s.control))) ||
+    (s.holding !== undefined && typeof s.holding !== 'boolean') ||
     s.v !== 1 ||
     typeof s.session !== 'string' ||
     !id.test(s.session) ||

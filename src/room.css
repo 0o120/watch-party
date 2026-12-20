@@ -1,0 +1,582 @@
+#queueButton {
+  gap: 7px;
+}
+#queueCount {
+  background: #ff796b25;
+  color: var(--soft);
+  border-radius: 6px;
+  padding: 1px 6px;
+  font-size: 12px;
+}
+#roomSettings {
+  padding: 0;
+}
+#preferences .check {
+  min-height: 30px;
+  font-size: 14px;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-direction: row-reverse;
+  text-align: left;
+  justify-content: space-between;
+  margin-block: 10px 2px;
+}
+#preferences input[type='checkbox'],
+#queuePanel input[type='checkbox'],
+#voicePanel input[type='checkbox'] {
+  appearance: none;
+  background: #47464e;
+  border-radius: 20px;
+  width: 36px;
+  height: 21px;
+  cursor: pointer;
+  padding: 3px;
+}
+:is(#preferences, #queuePanel, #voicePanel) input[type='checkbox']::after {
+  display: block;
+  content: '';
+  width: 15px;
+  height: 15px;
+  border-radius: 100%;
+  background: white;
+  transition: transform 0.14s;
+}
+:is(#preferences, #queuePanel, #voicePanel) input[type='checkbox']:checked {
+  background: var(--accent);
+}
+:is(#preferences, #queuePanel, #voicePanel) input[type='checkbox']:checked::after {
+  transform: translateX(15px);
+  background: #351719;
+}
+#preferences input:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+#preferences p,
+#captionPanel p,
+#queuePanel p,
+#voicePanel p {
+  margin: 0 0 12px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+#hostOptions {
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 12px;
+}
+#preferences input {
+  flex: none;
+}
+#queuePanel #queueError,
+#captionPanel #subError,
+.caution,
+#voiceError {
+  color: var(--soft);
+}
+#captionPanel select,
+#track {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#captionPanel select {
+  display: block;
+  border-radius: 10px;
+  background: var(--bg);
+  border: 1px solid #46454d;
+  color: inherit;
+  width: 100%;
+  height: 43px;
+  font: inherit;
+  padding: 0 10px;
+}
+#addSub,
+#enqueue {
+  width: 100%;
+  margin: 12px 0;
+}
+#captionPanel input[type='range'] {
+  width: 100%;
+  padding: 7px 0;
+}
+#captionPanel label {
+  margin-top: 12px;
+}
+#sizeValue {
+  float: right;
+  color: var(--soft);
+}
+#captionPanel .primary,
+#queuePanel .primary {
+  margin-top: 10px;
+}
+#queueForm input {
+  margin: 0;
+}
+#queueForm button,
+#queueForm input {
+  min-height: 44px;
+}
+#queueItems {
+  list-style: none;
+  margin: 12px 0 6px;
+  padding: 0;
+  max-height: 32dvh;
+  overflow-y: auto;
+}
+#queueItems li {
+  display: flex;
+  gap: 5px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  padding: 7px 0;
+  font-size: 13px;
+}
+#queueItems span,
+#currentTitle,
+#upNext span {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#queueItems button {
+  width: 34px;
+  min-height: 34px;
+  padding: 0;
+  font-size: 18px;
+}
+#queueItems button:disabled {
+  opacity: 0.25;
+  cursor: default;
+}
+#queuePanel .check {
+  margin-block: 16px 7px;
+}
+#currentTitle {
+  color: var(--soft);
+  font-size: 14px;
+  font-weight: 700;
+}
+#permission,
+#upNext {
+  margin: 0 0 12px;
+  color: var(--soft);
+  font-size: 13px;
+  font-weight: 700;
+}
+#upNext {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--muted);
+  background: var(--panel);
+  padding: 9px 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+#skipNext {
+  min-height: 33px;
+  font-size: 12px;
+  padding: 0 11px;
+}
+#tracksRow,
+#checkRow {
+  border-top: 1px solid var(--line);
+  margin-top: 11px;
+  padding-top: 10px;
+  gap: 8px;
+}
+#track {
+  flex: 1;
+  min-width: 130px;
+}
+#checkRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 13px;
+  font-weight: 650;
+  color: var(--muted);
+}
+#speedTest {
+  padding: 0 4px;
+  min-height: 32px;
+  font-size: 13px;
+  color: var(--soft);
+  gap: 6px;
+}
+#speedResult {
+  font-size: 13px;
+  color: #80e2b7;
+  margin-top: 6px;
+}
+#resume {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  color: var(--ink);
+  font-size: 13px;
+  background: #18181de8;
+  border-radius: 10px;
+  min-height: 38px;
+}
+#resume:hover {
+  border-color: var(--accent);
+}
+#subtitles {
+  position: absolute;
+  bottom: 6%;
+  max-width: 92%;
+  padding: 0.13em 0.48em;
+  background: #030305bb;
+  border-radius: 5px;
+  line-height: 1.3;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  text-align: center;
+  pointer-events: none;
+  font:
+    700 calc(clamp(16px, 2.1vw, 38px) * var(--zoom, 1))/1.3 system-ui,
+    sans-serif;
+  color: white;
+  text-shadow: 0 1px 4px black;
+  max-height: 76%;
+  overflow: hidden;
+}
+.stage:is(:fullscreen, .expanded):not(.controls-idle) #subtitles {
+  bottom: calc(84px + env(safe-area-inset-bottom));
+}
+#overlayChat,
+#reactionLayer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  user-select: none;
+}
+#overlayChat {
+  display: none;
+}
+.stage:is(:fullscreen, .expanded) #overlayChat {
+  display: flex;
+  flex-direction: column;
+  align-items: start;
+  gap: 6px;
+  inset: max(12px, env(safe-area-inset-top)) 14px auto;
+  max-height: 40%;
+  width: min(425px, 70%);
+}
+#overlayChat div {
+  padding: 9px 14px;
+  background: #101014cb;
+  border-radius: 11px;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  font-size: clamp(13px, 1.4vw, 17px);
+  animation: fadeLine 5.4s both;
+}
+#overlayChat b {
+  color: var(--soft);
+  margin-right: 9px;
+}
+#reactionLayer > span {
+  position: absolute;
+  bottom: 12%;
+  animation: rise 2.5s both;
+  font-size: clamp(26px, 4vw, 52px);
+  filter: drop-shadow(0 3px 5px #0006);
+}
+@keyframes rise {
+  0% {
+    transform: scale(0.5);
+    opacity: 0;
+  }
+  10% {
+    opacity: 1;
+  }
+  68% {
+    opacity: 1;
+  }
+  100% {
+    transform: translate(16px, -300%) scale(1.1);
+    opacity: 0;
+  }
+}
+@keyframes fadeLine {
+  0% {
+    opacity: 0;
+  }
+  5%,
+  82% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  #reactionLayer > span,
+  #overlayChat div {
+    animation: none;
+  }
+}
+#reactions {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 10px;
+}
+#reactions button {
+  font-size: 26px;
+  padding: 0;
+  min-height: 50px;
+}
+#social,
+#voiceBar {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  padding: 2px 11px 4px;
+  min-height: 34px;
+}
+#social button,
+#voiceBar button {
+  font-size: 12px;
+  min-height: 33px;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--muted);
+}
+#social svg,
+#voiceBar svg {
+  width: 16px;
+  height: 16px;
+}
+#social button:hover,
+#voiceBar button:hover {
+  color: var(--ink);
+}
+#social button.selected,
+#cc.selected,
+.voiceMark {
+  color: var(--soft);
+}
+#typing {
+  white-space: nowrap;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 12px;
+  font-style: italic;
+  color: var(--muted);
+  text-align: right;
+  margin-left: auto;
+}
+#voiceBar {
+  flex-wrap: wrap;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+#voiceBar #talk,
+#voiceBar #enableMic {
+  flex: 1;
+  color: var(--ink);
+  min-height: 39px;
+}
+#voiceBar #talk {
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+#voiceBar #talk.talking {
+  background: #80e2b7;
+  color: #11251e;
+}
+#voiceError {
+  font-size: 12px;
+}
+#voiceError:empty {
+  display: none;
+}
+#voicePanel .check {
+  margin-bottom: 8px;
+}
+#people .peerStats,
+#people .fit {
+  grid-column: 2/-1;
+}
+#people .peerStats {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  justify-content: space-between;
+}
+#people .ping {
+  margin-left: auto;
+}
+#people .reserve,
+#people .fit,
+#people .voiceMark {
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+#people .reserve {
+  margin-left: auto;
+  font-variant-numeric: tabular-nums;
+}
+#people .fit {
+  color: var(--muted);
+}
+#people .fit[data-state='Unsupported'],
+#people .fit[data-state='Try 720p'] {
+  color: var(--soft);
+}
+#people .fit[data-state='Supported'] {
+  color: #80e2b7;
+}
+#people .voiceMark {
+  color: #80e2b7;
+  margin-left: auto;
+}
+#side.withVoice {
+  min-height: 410px;
+}
+#controls {
+  container-type: inline-size;
+}
+#fullReact {
+  display: none;
+}
+.stage:is(:fullscreen, .expanded) #fullReact {
+  display: flex;
+}
+@container (max-width:550px) {
+  #volume,
+  #restart {
+    display: none;
+  }
+  #controls button.icon {
+    width: 35px;
+  }
+  #time {
+    font-size: 11px;
+    margin-inline: 3px;
+  }
+}
+@container (max-width:395px) {
+  #rewind,
+  #forward {
+    display: none;
+  }
+  #controls button.icon {
+    width: 34px;
+  }
+  #controls #sync {
+    font-size: 0;
+    gap: 0;
+    padding: 0;
+    width: 32px;
+    min-height: 38px;
+  }
+}
+@container (max-width:305px) {
+  #controls button.icon {
+    width: 30px;
+  }
+  #controls svg {
+    width: 16px;
+  }
+  #time {
+    font-size: 10px;
+    margin-inline: 1px;
+  }
+}
+@media (max-width: 760px) {
+  #quality {
+    order: 2;
+  }
+  #side:has(#roster[open]) #empty {
+    display: none;
+  }
+  #side.withVoice #empty {
+    display: none;
+  }
+  #quality,
+  #editor,
+  #message,
+  #details {
+    scroll-margin-top: min(69vw, 58dvh);
+  }
+  .watching #roomTools #roomSettings,
+  .watching #roomTools #queueButton {
+    padding: 0 6px;
+    min-width: 34px;
+    width: auto;
+  }
+  #queueButton span {
+    display: none;
+  }
+  #roomTools #queueCount {
+    padding: 0 4px;
+  }
+  #roomTools .icon {
+    min-height: 38px;
+  }
+  #quality #track {
+    font-size: 16px;
+  }
+  #people .peerStats {
+    gap: 4px;
+  }
+  #captionPanel select {
+    font-size: 16px;
+  }
+  #side:not(.collapsed).withVoice {
+    min-height: 354px;
+  }
+  #voiceBar,
+  #social {
+    padding-inline: 8px;
+  }
+  #empty {
+    font-size: 12px;
+    gap: 5px;
+  }
+}
+@media (max-width: 465px) {
+  .watching header:has(#copy:not([hidden])) .brand {
+    font-size: 0;
+    gap: 0;
+  }
+  .watching header:has(#copy:not([hidden])) {
+    padding-inline: 9px;
+  }
+  #quality #tracksRow {
+    align-items: center;
+  }
+  #roomTools #copy {
+    min-width: 39px;
+  }
+  #social button {
+    padding: 0 6px;
+  }
+  #dialog #queueForm button {
+    padding: 0 10px;
+  }
+}
+@media (max-width: 360px) {
+  #roomTools #copy span {
+    display: none;
+  }
+  #roomTools #copy {
+    width: 39px;
+  }
+  #queueItems button {
+    width: 31px;
+  }
+}

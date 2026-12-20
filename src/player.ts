@@ -24,7 +24,7 @@ export function supportedAudio() {
     )
     .map(([name]) => name)
 }
-export function compatible(info: Info, viewer = false) {
+export function compatible(info: Pick<Info, 'mime'>, viewer = false) {
   const sources = mediaSources()
   if (!sources.length)
     throw new Error(

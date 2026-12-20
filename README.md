@@ -6,9 +6,36 @@
 
 **Join** — Open the invite, enter your name and choose **Join & watch**. Use **Tap to play** if prompted. You control your own sound and fullscreen. **Sync** returns you to the host's position. Viewers help upload verified video by default. Disable this before joining or under **Connection details** on metered networks.
 
-The host can use Space to play or pause and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
+The host can use Space to pause or resume and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
 
 In fullscreen, the controls fade out after three seconds of playback without interaction. Tap the picture, move the pointer or press Tab to bring them back. The bar stays visible while paused, while adjusting a slider or using keyboard controls, and while Picture settings is open.
+
+## Room settings
+
+The sliders in the room header open **Room settings**. Settings for the room appear only for the host.
+
+- **Allow viewer controls** starts off. When enabled, everyone can pause, resume and seek the current broadcast, including with Space and the arrow keys. Only the host can start a new video, change audio or quality, control the queue or end the room. Disabling access revokes pending commands. The host remains the source of playback state.
+- **Pause for sustained buffering** is optional. After a viewer reports a stall for four seconds, the room can pause for up to twelve seconds. The host can resume sooner. A cooldown prevents repeated pauses.
+- **Adaptive bitrate** reduces the target when viewers struggle. Enabling it from Original selects Auto. On fixed presets the selected bitrate becomes the upper limit. Auto already includes this feature.
+- **Keep screen awake** requests a screen wake lock during visible playback on supported devices. The browser can decline it. Playback releases the lock when paused, hidden or stopped.
+
+## Queue and resume
+
+Browse or drop multiple files to preview the first and queue the rest. The host's **Queue** menu also accepts direct video URLs. Reorder or remove upcoming items and turn **Play next automatically** off to stop between videos. The first broadcast still requires Play. Queued videos inherit the current quality when advanced during a broadcast. Names and source links stay on the host.
+
+When you reopen a video, choose **Resume at** to broadcast from the saved position or Play to start from your preview. The host browser stores up to 60 recent positions for 90 days, indexed by a fingerprint of the file size and first 64 KiB. No filenames, links, media or chat are saved with them. Turn off **Remember playback positions** to erase the history. If storage is blocked, playback still works.
+
+## Audio and subtitles
+
+For a file with multiple audio tracks, use **Audio track** below the host's video. A change affects everyone and briefly reloads the stream at the current position. Unavailable tracks are disabled.
+
+Open **Subtitles** in the player to select an embedded MKV text track or import a UTF-8 SRT or WebVTT file. The host's tracks become available to the room during broadcast. A viewer can import a private track. Everyone can turn captions off, adjust text size or shift timing by up to five seconds. Positive delay displays captions later. The host shares a short window of text around playback. Embedded UTF-8, WebVTT and plain dialogue from ASS/SSA are supported in ordinary indexed MKVs. Bitmap subtitles, complex styling and unusual cluster layouts can require a separate SRT or VTT file.
+
+## Chat and voice
+
+**React** sends a floating emoji. A typing indicator shares activity without sharing draft text. Incoming messages briefly appear over fullscreen video. Each person can disable these overlays in room settings.
+
+Choose **Join voice** to listen. Only **Enable mic** requests microphone access. Hold the talk button or V to speak, or turn off push-to-talk in Voice settings for a mute toggle. **Leave voice** stops the microphone and remote audio. Voice is live over WebRTC and the app makes no recording. Voice participants may be able to record what they hear. A rebuilt connection requires enabling the microphone again.
 
 ## Chat on phones
 
@@ -26,11 +53,17 @@ Only the host fetches the video. The file server receives the host's requests, i
 - The file server must allow browser access from `https://0o120.github.io` via CORS. For large videos, it must support [byte ranges](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Range) and provide the total size. If you control the server, [expose](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Access-Control-Expose-Headers) `Content-Range` and `ETag` on partial responses. The app can also read the total size from a whole-file response's headers.
 - The host reads 1 MiB ranges on demand and caches up to 16 of them in memory for preview and encoding. If a server ignores ranges, a file of up to 32 MiB can load in memory before preview. For a larger file on such a server, download it first and choose **Browse files**.
 
+## Before broadcasting
+
+Watch Party automatically checks each connected viewer's browser support for the selected format. Only the format, dimensions, frame rate and bitrate are sent for this check. The host sees a summary below the quality selector and individual reports in **In the room**. A positive browser response cannot guarantee smooth decoding.
+
+**Test upload** measures delivery of sample data over the existing viewer connections, using up to 960 KiB per viewer and 6 MiB in total. The recommendation leaves room for overhead and reflects that short test. Real Internet connections can change. It never starts the movie.
+
 ## Connection health
 
 Open **In the room** above chat to see everyone's health and ping. On a phone, tap the people count beside **Chat**. **Ping** measures the round trip between a viewer and the host. The host's **Max ping** shows the slowest measured viewer link. A host alone sees **Waiting** and a dash.
 
-Each participant shares their health label and rounded ping with the room over WebRTC, including before playback. Readings update automatically. If a browser stops reporting or runs an older version, its row shows **Unavailable** after 12 seconds. The app keeps these readings in memory only.
+Each participant shares their health label and rounded ping with the room over WebRTC, including before playback. During playback the room also sees how many seconds each viewer has buffered. Readings update automatically. If a browser stops reporting or runs an older version, its row shows **Unavailable** after 12 seconds. The app keeps these readings in memory only.
 
 The badge beside **Connection details** estimates the current connection. Expand the panel to see why. The host sees the slowest measured viewer link. Each viewer sees their link to the host, with local playback conditions included.
 
@@ -44,7 +77,7 @@ Transfer totals use B, KB, MB and GB with 1,000 bytes per KB. Hover over a value
 
 ## Broadcast quality
 
-Choose a setting below the preview before pressing Play. Each new file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
+Choose a setting below the preview before pressing Play. A manually selected file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
 
 | Mode | Video sent to viewers |
 | --- | --- |
@@ -86,7 +119,7 @@ For the widest compatibility, use an ordinary MP4 or MKV with H.264/AVC and opti
 
 **AC3 and EAC3** — Open an MKV or MP4 as usual. When the selected track is Dolby Digital (AC3) or Dolby Digital Plus (EAC3), the host converts the sound to stereo AAC for private preview and for everyone watching. This also works in **Original quality**, which keeps the encoded video intact. The original file stays unchanged. The host first checks for native decoding and loads the [built-in software decoder](https://mediabunny.dev/guide/extensions/ac3) only when needed. Viewers receive AAC and never need the Dolby decoder.
 
-For MKV files with multiple tracks, the app prefers a playable AAC or Opus track. An unused Dolby track does not trigger conversion. Other supported tracks keep their original audio in **Original quality**. HEVC, VP9, AV1, Opus and FLAC playback depend on device and browser support. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
+For MKV files with multiple tracks, the app prefers a playable AAC or Opus track. An unused Dolby track does not trigger conversion. Other supported tracks keep their original audio in **Original quality**. HEVC, VP9, AV1, Opus and FLAC playback depend on device and browser support. The host can choose another supported track. A duration and regular keyframes are required. An index makes long seeks faster.
 
 If a movie has compatible video but unsupported audio, you can convert just the audio locally with FFmpeg.
 
@@ -116,7 +149,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 - The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Keyframes, bitrate and an 80 MiB encoded cache limit constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
 - **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto and 2160p can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
-- Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. The room closes after a further 20 seconds without recovery.
+- Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. A disconnected viewer retries the same invite with backoff and rejoins the host’s current position. The room closes after a further 20 seconds without recovery.
 
 ## Development and verification
 
@@ -140,9 +173,12 @@ npm run fixture -- uhd
 npm run fixture:hdr
 npm run fixture:opus
 npm run fixture:dolby
+npm run fixture:room
 npm run build
 npm run e2e
 ```
+
+The room fixture uses the generated sync MP4 to build multilingual MP4 and MKV clips and a timed text track. The voice test runs only on localhost with a synthetic microphone and checks audio on the receiving peer. The wake-lock lifecycle test uses an instrumented browser API.
 
 The Dolby fixtures contain a 5.1 center-channel tone in both MKV and MP4. Browser tests verify audio at both ends, private preview, seeking and switching quality, including a host with native audio decoding and encoding disabled.
 
@@ -152,7 +188,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|automatic audio|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "viewer controls require|multilingual audio|queue advances|typing, reactions|published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|automatic audio|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 
