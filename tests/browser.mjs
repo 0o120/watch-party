@@ -131,6 +131,13 @@ export async function run(browser, base, task, setup) {
     return p
   }
   const enter = async (p, name) => {
+    if (process.env.MAC_WEBKIT && process.env.MAC_TURN_PASSWORD && !live) {
+      await p.click('#settings')
+      await p.fill('#turn', 'turn:127.0.0.1:3478')
+      await p.fill('#turnName', 'viewer')
+      await p.fill('#turnPass', process.env.MAC_TURN_PASSWORD)
+      await p.click('#turnForm button')
+    }
     await p.fill('#name', name)
     await p.click('#start')
     await expect(p.locator('#room')).toBeVisible()
@@ -153,7 +160,9 @@ export async function run(browser, base, task, setup) {
     await expect(p.locator('#start')).toContainText('Join & watch')
     await enter(p, name)
     expect(p.url() === link).toBe(true)
-    await expect(p.locator('#owner')).toHaveText('Jamie', { timeout: live ? 35000 : 14000 })
+    await expect(p.locator('#owner')).toHaveText('Jamie', {
+      timeout: live || options.browser ? 35000 : 14000,
+    })
     return p
   }
   try {

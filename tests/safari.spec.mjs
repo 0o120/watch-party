@@ -92,21 +92,29 @@ for (const software of [false, true]) {
               // addresses and invite fragments out of the workflow logs.
               context.on('page', (page) =>
                 page.on('console', (m) => {
-                  if (/^RTC (new|connecting|connected|disconnected|failed|closed)$/.test(m.text()))
+                  if (
+                    /^RTC (new|connecting|connected|disconnected|failed|closed|relay|gathered)$/.test(
+                      m.text(),
+                    )
+                  )
                     console.log(host ? 'Host' : 'Viewer', m.text())
                 }),
               )
-              await context.addInitScript(() => {
+              await context.addInitScript((relay) => {
                 const Peer = window.RTCPeerConnection
                 window.RTCPeerConnection = class extends Peer {
                   constructor(config) {
-                    super(config)
+                    super(relay ? { ...config, iceTransportPolicy: 'relay' } : config)
+                    this.addEventListener('icecandidate', (event) => {
+                      if (!event.candidate) console.log('RTC gathered')
+                      else if (event.candidate.type === 'relay') console.log('RTC relay')
+                    })
                     const log = () => console.log('RTC ' + this.connectionState)
                     this.addEventListener('connectionstatechange', log)
                     log()
                   }
                 }
-              })
+              }, !!process.env.MAC_TURN_PASSWORD)
             }
             if (host && software) {
               await context.route('**/assets/encode.worker-*.js', async (route) => {
