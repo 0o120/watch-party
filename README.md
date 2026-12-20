@@ -12,7 +12,7 @@ In fullscreen, the controls fade out after three seconds of playback without int
 
 ## Chat on phones
 
-Tap the message field to type. When the on-screen keyboard opens, the typing bar follows its top edge and the chat stays in place. On small screens, the video fits above the bar. Tap the down arrow to dismiss the keyboard and keep the draft, or use Send to post a message. The people button beside Chat opens the participant list.
+Tap the message field to type. When the on-screen keyboard opens, the typing bar follows its top edge and the chat stays in place. On small screens, the video fits above the bar. Either Send button posts your message and closes the keyboard. Tap the down arrow to dismiss it and keep the draft. The people button beside Chat opens the participant list.
 
 The typing bar uses the browser's keyboard bounds when available and the visible viewport otherwise. The input stays mounted to preserve focus, emoji insertion and text selection. A keyboard that reports neither its position nor a change in visible space can still cover a field.
 

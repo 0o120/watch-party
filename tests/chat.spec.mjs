@@ -38,6 +38,16 @@ async function aboveKeyboard(page, y) {
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 }
 
+// Check dismissal before simulating any response from the OS. The send
+// itself must release focus and return the field to the conversation.
+async function sentOnPhone(page) {
+  const input = page.locator('#message')
+  await expect(input).toHaveValue('')
+  await expect(input).not.toBeFocused({ timeout: 1200 })
+  await expect(page.locator('#dismissKeyboard')).toBeHidden()
+  await expect(page.locator('#room')).not.toHaveClass(/\btyping\b/)
+}
+
 test('phone chat stays stacked and typing stays visible when the viewport shrinks', async ({
   browser,
   baseURL,
@@ -73,8 +83,9 @@ test('phone chat stays stacked and typing stays visible when the viewport shrink
     await aboveKeyboard(v, 338)
     await v.tap('#send')
     await expect(h.locator('#messages .line').filter({ hasText: draft + '🍿' })).toHaveCount(1)
-    await expect(v.locator('#message')).toHaveValue('')
-    await aboveKeyboard(v, 338)
+    await sentOnPhone(v)
+    await v.setViewportSize(phone.viewport)
+    await v.tap('#message')
     await v.keyboard.type('An unsent draft')
     await v.setViewportSize({ width: 392, height: 289 })
     await aboveKeyboard(v, 289)
@@ -85,11 +96,13 @@ test('phone chat stays stacked and typing stays visible when the viewport shrink
     await expect.poll(() => bounds(v, 'side')).toEqual(original)
     await expect(v.locator('#chatTitle')).toBeVisible()
     await v.tap('#message')
+    await v.setViewportSize({ width: 392, height: 338 })
+    await aboveKeyboard(v, 338)
     await v.keyboard.press('Enter')
     await expect(h.locator('#messages')).toContainText('An unsent draft')
+    await sentOnPhone(v)
     await delay(400)
     expect((await frame(v)).t).toBeGreaterThan(time + 0.3)
-    await v.locator('#message').blur()
     await v.setViewportSize({ width: 653, height: 346 })
     expect((await bounds(v, 'stage'))[2]).toBeGreaterThan(625)
     expect((await bounds(v, 'side'))[1]).toBeGreaterThanOrEqual((await bounds(v, 'stage'))[4])
@@ -138,6 +151,7 @@ test('phone chat reopens at the keyboard edge without tapping elsewhere', async 
       await expect(h.locator('#messages .line').filter({ hasText: 'Keep this draft' })).toHaveCount(
         1,
       )
+      await sentOnPhone(v)
       await v.evaluate(() => window.keyboardAt(0))
       await expect(input).not.toBeFocused()
       expect(await v.evaluate(() => navigator.virtualKeyboard.overlaysContent)).toBe(false)
@@ -171,6 +185,10 @@ test('phone chat Send posts the visible draft while the keyboard is still compos
       await v.tap('#send')
       await expect(input).toHaveValue('', { timeout: 1500 })
       await expect(h.locator('#messages .line .messageText')).toHaveText(['This is great'])
+      await sentOnPhone(v)
+      await v.evaluate(() => window.keyboardAt(0))
+      await input.tap()
+      await v.evaluate(() => window.keyboardAt(402))
       await aboveKeyboard(v, 402)
       await session.send('Input.imeSetComposition', {
         text: 'Next',
@@ -180,7 +198,7 @@ test('phone chat Send posts the visible draft while the keyboard is still compos
       await expect(input).toHaveValue('Next')
       await v.tap('#send')
       await expect(h.locator('#messages .line .messageText')).toHaveText(['This is great', 'Next'])
-      await aboveKeyboard(v, 402)
+      await sentOnPhone(v)
       await session.detach()
     },
     overlayKeyboard,
@@ -278,11 +296,37 @@ test('overlay keyboards keep the same draft, selection and message history', asy
   )
 })
 
+test('a rejected send keeps the phone keyboard open and desktop Enter keeps focus', async ({
+  browser,
+  baseURL,
+}) => {
+  test.skip(live, 'Local input checks')
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { h, link } = await host()
+      const v = await join(link, 'Morgan', phone)
+      await h.fill('#message', 'Hello')
+      await h.press('#message', 'Enter')
+      await expect(h.locator('#message')).toBeFocused()
+      await v.tap('#message')
+      await v.evaluate(() => window.keyboardAt(402))
+      await aboveKeyboard(v, 402)
+      await v.keyboard.type('   ')
+      await v.tap('#send')
+      await aboveKeyboard(v, 402)
+      await expect(v.locator('#message')).toHaveValue('   ')
+      await expect(h.locator('#messages .line')).toHaveCount(1)
+    },
+    overlayKeyboard,
+  )
+})
+
 test('visual-only keyboards follow browser panning and mobile Send submits once', async ({
   browser,
   baseURL,
 }) => {
-  test.skip(live, 'Simulated visual viewport')
   await run(
     browser,
     baseURL,
@@ -311,7 +355,7 @@ test('visual-only keyboards follow browser panning and mobile Send submits once'
         )
       })
       await expect(h.locator('#messages .line')).toHaveCount(1)
-      await expect(v.locator('#message')).toHaveValue('')
+      await sentOnPhone(v)
       await v.evaluate(() => window.resizeVisibleArea(innerHeight, 0))
       await expect(v.locator('#dismissKeyboard')).toBeHidden()
       await expect(v.locator('#message')).not.toBeFocused({ timeout: 1200 })
@@ -329,6 +373,7 @@ test('visual-only keyboards follow browser panning and mobile Send submits once'
       await v.keyboard.type('wide screen')
       await v.tap('#send')
       await expect(h.locator('#messages')).toContainText('wide screen')
+      await sentOnPhone(v)
     },
     (context) =>
       context.addInitScript(() => {

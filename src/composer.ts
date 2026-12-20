@@ -189,7 +189,7 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
     picker.hidden = true
     input.blur()
   }
-  // Keep focus when sending more than one message or picking an emoji.
+  // Keep the bar in place through the tap. Dismiss only after the send succeeds.
   bar.addEventListener('pointerdown', (e) => {
     if (document.activeElement === input && (e.target as Element).closest('button'))
       e.preventDefault()
@@ -232,13 +232,21 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
     // Mobile suggestions can keep the last word in composition until blur.
     // An explicit button press sends the text as displayed, including that word.
     if (composing && e.submitter !== sendButton) return
-    if (send(input.value)) {
+    const sent = send(input.value)
+    if (sent) {
       input.value = ''
       composing = false
       lineBreak = false
     }
     picker.hidden = true
-    input.focus({ preventScroll: true })
+    // Both the keyboard action and the on-screen button submit this form.
+    // A quick send may precede the keyboard's first geometry notification.
+    const mobile =
+      slot.classList.contains('docked') ||
+      matchMedia('(pointer: coarse)').matches ||
+      (navigator.maxTouchPoints > 0 && innerWidth <= 760)
+    if (sent && mobile) input.blur()
+    else input.focus({ preventScroll: true })
     sizeDraft()
   }
   return {
