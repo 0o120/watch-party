@@ -262,6 +262,13 @@ test('voice is opt-in and push-to-talk sends real audio only while held', async 
       async ({ host, join }) => {
         const { h, link } = await host()
         const v = await join(link, 'Alex')
+        await h.click('#dashboardButton')
+        await h.click('[data-tab="streams"]')
+        await expect(h.locator('#duck')).not.toBeChecked()
+        await h.keyboard.press('Escape')
+        await h.setInputFiles('#file', '.tmp/sync.mp4')
+        await h.click('#play')
+        await advancing(v, 0.3)
         await v.click('#voice')
         await h.click('#voice')
         expect(await h.evaluate(() => window.captured)).toBeUndefined()
@@ -291,8 +298,22 @@ test('voice is opt-in and push-to-talk sends real audio only while held', async 
           return level
         })
         expect(level).toBeGreaterThan(0.001)
+        expect(await v.locator('#film').evaluate((el) => el.volume)).toBe(1)
         await h.mouse.up()
         await expect.poll(() => h.evaluate(() => window.captured.enabled)).toBe(false)
+        await v.click('#voiceSettings')
+        await v.locator('#voiceLevels input').fill('45')
+        await expect.poll(() => v.evaluate(() => window.voicePlayer.volume)).toBeCloseTo(0.45, 2)
+        await v.click('#voicePanel .done')
+        await h.click('#dashboardButton')
+        await h.click('[data-tab="streams"]')
+        await h.check('#duck')
+        await h.keyboard.press('Escape')
+        await h.keyboard.down('v')
+        await expect.poll(() => v.locator('#film').evaluate((el) => el.volume)).toBeLessThan(0.5)
+        await h.keyboard.up('v')
+        await expect.poll(() => v.locator('#film').evaluate((el) => el.volume)).toBe(1)
+        await inSync([h, v], 0.3)
         await h.click('#voice')
         expect(await h.evaluate(() => window.captured.readyState)).toBe('ended')
         expect(await v.evaluate(() => window.captured)).toBeUndefined()
@@ -311,7 +332,10 @@ test('voice is opt-in and push-to-talk sends real audio only while held', async 
           Object.defineProperty(proto, 'srcObject', {
             ...orig,
             set(stream) {
-              if (this.tagName === 'AUDIO' && stream) window.receivedVoice = stream
+              if (this.tagName === 'AUDIO' && stream) {
+                window.receivedVoice = stream
+                window.voicePlayer = this
+              }
               orig.set.call(this, stream)
             },
           })

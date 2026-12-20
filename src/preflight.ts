@@ -157,7 +157,8 @@ export class Preflight {
     }
   }
   private send(data: JsonValue, target?: string) {
-    if (!this.closed) void this.check.send(data, { target }).catch(() => {})
+    const to = target ?? [...this.results.keys()]
+    if (!this.closed && to.length) void this.check.send(data, { target: to }).catch(() => {})
   }
   private async inspect(id: string, info: Info) {
     this.inspected = id

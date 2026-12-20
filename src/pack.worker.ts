@@ -3,6 +3,8 @@ import { piece, MAX_FRAGMENT, type Info } from './protocol'
 import type { openRemux } from './matroska'
 import { detectHdr } from './hdr'
 import { readBytes, type WorkerSource } from './media-source'
+import type { Chapter } from './room-options'
+import { clean } from './protocol'
 
 const file = createFile(false)
 let source: WorkerSource
@@ -46,6 +48,50 @@ function run(track: Track): Run {
 }
 const pts = (r: Run, i: number) => r.samples[i].cts / r.scale + r.offset
 
+let chapters: Chapter[] = []
+async function mp4Chapters(movie: Movie, blob: WorkerSource) {
+  // Nero chpl entries use 100-nanosecond units. QuickTime also supports
+  // a referenced timed-text track, whose samples can be read by offset.
+  const list: Chapter[] = []
+  const box = (file as unknown as { getBox(id: string): { data?: Uint8Array } | undefined }).getBox(
+    'chpl',
+  )
+  const decoder = new TextDecoder()
+  if (box?.data?.length) {
+    const data = box.data
+    const view = new DataView(data.buffer, data.byteOffset, data.byteLength)
+    let at = data[0] === 1 ? 8 : 4
+    const count = Math.min(160, data[at++])
+    for (let i = 0; i < count && at + 9 <= data.length; i++) {
+      const t = Number(view.getBigUint64(at)) / 1e7
+      at += 8
+      const length = data[at++]
+      const title = clean(decoder.decode(data.subarray(at, at + length))).slice(0, 80)
+      at += length
+      list.push({ t, title: title || 'Chapter ' + (i + 1) })
+    }
+  }
+  if (!list.length) {
+    const ref = movie.tracks.flatMap((t) => t.references ?? []).find((r) => r.type === 'chap')
+    const track = movie.tracks.find((t) => t.id === ref?.track_ids[0])
+    if (track)
+      for (const sample of file.getTrackSamplesInfo(track.id).slice(0, 160)) {
+        if (sample.size < 2 || sample.size > 2048 || sample.offset + sample.size > blob.size)
+          continue
+        const bytes = await readBytes(blob, sample.offset, sample.offset + sample.size)
+        const title = clean(decoder.decode(bytes.subarray(2, 2 + bytes[0] * 256 + bytes[1]))).slice(
+          0,
+          80,
+        )
+        list.push({
+          t: sample.cts / track.timescale,
+          title: title || 'Chapter ' + (list.length + 1),
+        })
+      }
+  }
+  return list
+}
+
 async function startRemux(
   blob: WorkerSource,
   audioCodecs: string[],
@@ -61,6 +107,7 @@ async function startRemux(
   self.postMessage(
     {
       info: remux.info,
+      chapters: mp4 ? chapters : remux.chapters,
       dolby: remux.dolby,
       choices: remux.choices,
       selected: remux.selected,
@@ -96,6 +143,7 @@ async function open(blob: WorkerSource, audioCodecs: string[], selected?: number
   }
   if (!parsed) return fail('No usable MP4 index found.')
   const movie = parsed as Movie
+  chapters = await mp4Chapters(movie, blob).catch(() => [])
   const v = movie.videoTracks[0],
     a = movie.audioTracks[0]
   if (
@@ -160,10 +208,13 @@ async function open(blob: WorkerSource, audioCodecs: string[], selected?: number
     // would download the source a second time outside our range cache.
     const preview = await fragment(1, gen)
     if (!preview) return
-    self.postMessage({ info, p, preview }, { transfer: [p.bytes.buffer, preview.bytes.buffer] })
+    self.postMessage(
+      { info, p, preview, chapters },
+      { transfer: [p.bytes.buffer, preview.bytes.buffer] },
+    )
     return
   }
-  self.postMessage({ info, p }, { transfer: [p.bytes.buffer] })
+  self.postMessage({ info, p, chapters }, { transfer: [p.bytes.buffer] })
 }
 
 // Build one moof/mdat pair per track. Read coalesced, indexed sample ranges
@@ -258,7 +309,7 @@ async function pump() {
       if (
         next >= cuts.length ||
         cuts[next - 1].time >= t + lead ||
-        (next > lo + 1 && cuts[next].time > t + 30)
+        (next > lo + 1 && cuts[next].time > t + Math.max(30, lead))
       ) {
         self.postMessage({ idle: generation })
         continue

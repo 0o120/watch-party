@@ -38,6 +38,7 @@ type Peer = {
 const now = () => performance.now()
 const ignore = () => {}
 export class Transfer {
+  limit = 0
   metas = new Map<number, Meta>()
   private blocks = new Map<string, Block>()
   private peers = new Map<string, Peer>()
@@ -78,11 +79,13 @@ export class Transfer {
     private me: string,
     private admin: string,
     room: Room,
+    private audience?: () => string[],
+    suffix = '',
   ) {
-    this.wire = room.makeAction<Uint8Array>('wp1-block')
-    this.pull = room.makeAction<JsonValue>('wp1-pull')
-    this.index = room.makeAction<JsonValue>('wp1-index', { roles: 'admin' })
-    this.offer = room.makeAction<JsonValue>('wp1-have')
+    this.wire = room.makeAction<Uint8Array>('wp1-block' + suffix)
+    this.pull = room.makeAction<JsonValue>('wp1-pull' + suffix)
+    this.index = room.makeAction<JsonValue>('wp1-index' + suffix, { roles: 'admin' })
+    this.offer = room.makeAction<JsonValue>('wp1-have' + suffix)
     this.wire.onReceive(
       ({ userId, metadata, byteLength }) =>
         this.expected(userId, metadata) === byteLength && byteLength > 0,
@@ -126,6 +129,7 @@ export class Transfer {
       const peer = this.peers.get(userId)
       if (
         !peer ||
+        (this.audience && !this.audience().includes(userId)) ||
         (!this.host && !this.assist) ||
         !record(msg) ||
         msg.key !== this.key ||
@@ -272,8 +276,12 @@ export class Transfer {
     return true
   }
   private sendIndex(m: Meta, target?: string) {
+    const group = this.audience?.()
+    if (group && (!group.length || (target && !group.includes(target)))) return
     if (this.allowed(m))
-      void this.index.send({ key: this.key, m }, { target, signal: this.jobs.signal }).catch(ignore)
+      void this.index
+        .send({ key: this.key, m }, { target: target ?? group, signal: this.jobs.signal })
+        .catch(ignore)
   }
   announce(target?: string) {
     for (const m of this.metas.values())
@@ -317,7 +325,13 @@ export class Transfer {
         try {
           const step = job.ticket === undefined ? length : FRAME
           for (let offset = 0; offset < length; offset += step) {
-            if (signal.aborted || this.peers.get(user) !== p || !this.lookup(job.id)) return
+            if (
+              signal.aborted ||
+              this.peers.get(user) !== p ||
+              !this.lookup(job.id) ||
+              (this.audience && !this.audience().includes(user))
+            )
+              return
             const data = block.data.subarray(offset, offset + step)
             const metadata: JsonValue = { key: job.key, id: job.id }
             if (job.ticket !== undefined) {
@@ -445,6 +459,7 @@ export class Transfer {
       }
     }
     for (const m of [...this.metas.values()].sort((a, b) => a.n - b.n)) {
+      if (this.limit && m.n && m.start >= this.t + this.limit) continue
       if (!this.allowed(m) || (m.n && m.end < this.t - MAX_LAG - 0.25)) continue
       for (let i = 0; i < m.hashes.length; i++) {
         if (this.requests.size >= PIPELINE) return

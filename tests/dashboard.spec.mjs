@@ -1,0 +1,268 @@
+import { test, expect } from '@playwright/test'
+import { existsSync } from 'node:fs'
+import { run, live, delay, advancing, inSync, seek, frame, metric } from './browser.mjs'
+const tab = (p, name) => p.click('[data-tab="' + name + '"]')
+async function dash(p, name = 'participants') {
+  await p.click('#dashboardButton')
+  await tab(p, name)
+}
+const close = (p) => p.keyboard.press('Escape')
+async function copy(h) {
+  await h.click('#copy')
+  const value = await h.inputValue('#manualLink')
+  await close(h)
+  return value
+}
+
+test('preset profiles are opt-in and displayed in chat and the roster', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(browser, baseURL, async ({ open, enter, join }) => {
+    const h = await open()
+    await h.click('#avatarButton')
+    await h.getByRole('button', { name: 'Fox' }).click()
+    await enter(h, 'Jamie')
+    expect(await h.evaluate(() => localStorage.getItem('wp:profile:1'))).toBeNull()
+    await h.reload()
+    await expect(h.locator('#name')).toHaveValue('')
+    await h.fill('#name', 'Jamie')
+    await h.click('#avatarButton')
+    await h.getByRole('button', { name: 'Panda' }).click()
+    await h.check('#rememberMe')
+    await enter(h, 'Jamie')
+    await h.reload()
+    await expect(h.locator('#name')).toHaveValue('Jamie')
+    await expect(h.locator('#avatarButton')).toHaveText('🐼')
+    await enter(h, 'Jamie')
+    const v = await join(await copy(h), 'Rae')
+    await h.fill('#message', 'Hello')
+    await h.press('#message', 'Enter')
+    await expect(v.locator('#messages .line .avatar')).toHaveText('🐼')
+    await expect(v.locator('#people .avatar').first()).toHaveText('🐼')
+    await h.click('#leave')
+    await h.click('#end')
+    await h.uncheck('#rememberMe')
+    await h.reload()
+    await expect(h.locator('#name')).toHaveValue('')
+    await expect(h.locator('#avatarButton')).not.toHaveText('🐼')
+  })
+})
+
+test('shared poll, timed break, lock, co-host and individual control overrides', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(browser, baseURL, async ({ host, join, open }) => {
+    const { h, link } = await host()
+    const v = await join(link, 'Robin')
+    const w = await join(link, 'Casey')
+    await h.setInputFiles('#file', '.tmp/sync.mp4')
+    await h.click('#play')
+    await advancing(v, 0.3)
+    await dash(h)
+    await h.getByLabel('Permission for Robin').selectOption('cohost')
+    await h.getByLabel('Permission for Casey').selectOption('watch')
+    await expect(v.locator('#dashboardButton')).toBeVisible()
+    await expect(v.locator('#transport')).toBeVisible()
+    await expect(w.locator('#dashboardButton')).toBeHidden()
+    await close(h)
+    await h.click('#roomSettings')
+    await h.check('#viewerControl')
+    await h.click('#preferences .done')
+    await expect(w.locator('#transport')).toBeHidden()
+    await dash(v)
+    await expect(v.locator('#newLink')).toBeHidden()
+    await v.check('#lockRoom')
+    await expect(v.locator('#dashSummary')).toContainText('Locked')
+    const blocked = await open(link)
+    await blocked.fill('#name', 'Not admitted')
+    await blocked.click('#start')
+    await expect(blocked.locator('#entryMessage')).toContainText('locked', { timeout: 16000 })
+    await expect(h.locator('#count')).toHaveText('3')
+    await v.uncheck('#lockRoom')
+    await expect(v.locator('#dashSummary')).toContainText('Open')
+    await tab(v, 'activities')
+    await v.fill('#question', 'Next movie?')
+    await v.fill('#choices', 'Adventure\nComedy\nMystery')
+    await v.click('#pollForm button')
+    await w.click('#voteButton')
+    await w.locator('#votes button').nth(1).click()
+    await w.locator('#votes button').nth(2).click()
+    await expect(w.locator('#pollCount')).toContainText('1 vote')
+    await h.click('#voteButton')
+    await expect(h.locator('#votes b')).toHaveText(['0', '0', '1'])
+    await h.click('#closePoll')
+    await expect(w.locator('#pollCount')).toContainText('Closed')
+    await close(w)
+    await close(h)
+    await dash(v, 'activities')
+    await v.fill('#breakTime', '3')
+    await v.click('#takeBreak')
+    for (const page of [h, v, w]) await expect(page.locator('#intermission')).toBeVisible()
+    const at = (await frame(h)).t
+    await delay(800)
+    expect((await frame(h)).t).toBeCloseTo(at, 1)
+    await expect(w.locator('#intermission')).toBeHidden({ timeout: 7500 })
+    await advancing(w, at + 0.3)
+    await inSync([h, v, w], 0.3)
+    await dash(h)
+    await h.getByLabel('Permission for Robin').selectOption('watch')
+    await expect(v.locator('#dashboardButton')).toBeHidden()
+    await expect(v.locator('#transport')).toBeHidden()
+  })
+})
+
+test('invite replacement migrates only admitted people and bans invalidate the old link', async ({
+  browser,
+  baseURL,
+}) => {
+  test.skip(live, 'Use isolated test signaling for removal and rotation')
+  await run(browser, baseURL, async ({ host, join, open, enter }) => {
+    const { h, link } = await host()
+    const v = await join(link, 'Reese')
+    const w = await join(link, 'Taylor')
+    await h.setInputFiles('#file', '.tmp/sync.mp4')
+    await h.click('#play')
+    await advancing(v, 0.4)
+    await dash(h)
+    await h.click('#newLink')
+    await h.click('#confirmAction')
+    await expect(h.locator('#dashMessage')).toContainText('replaced', { timeout: 12000 })
+    await close(h)
+    const next = await copy(h)
+    expect(next !== link && next.length === link.length).toBe(true)
+    await expect.poll(() => v.url() === next).toBe(true)
+    await expect(h.locator('#count')).toHaveText('3', { timeout: 15000 })
+    await advancing(v, 1.5)
+    await inSync([h, v, w], 0.5)
+    const stale = await open(link)
+    await enter(stale, 'Stale')
+    await delay(1800)
+    await expect(stale.locator('#owner')).toHaveText('Waiting for host')
+    await expect(h.locator('#count')).toHaveText('3')
+    await dash(h)
+    await h.getByRole('button', { name: 'Kick Taylor' }).click()
+    await h.click('#confirmAction')
+    await expect(w.locator('#entryMessage')).toContainText('removed')
+    await expect(h.locator('#count')).toHaveText('2')
+    const fresh = await join(next, 'New guest')
+    await h.getByRole('button', { name: 'Ban New guest' }).click()
+    await h.click('#confirmAction')
+    await expect(fresh.locator('#entryMessage')).toContainText(/banned|removed/i)
+    await expect(h.locator('#bannedList')).toContainText('New guest')
+    await expect.poll(() => v.url() !== next).toBe(true)
+    await expect(h.locator('#count')).toHaveText('2', { timeout: 15000 })
+    await h.click('#bannedList button')
+    await expect(h.locator('#bannedList')).toBeEmpty()
+    await v.fill('#message', 'Still here')
+    await v.press('#message', 'Enter')
+    await expect(h.locator('#messages')).toContainText('Still here')
+  })
+})
+
+test('simultaneous qualities isolate blocks, seek together and release unused encoders', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(browser, baseURL, async ({ host, join }) => {
+    const { h, link } = await host()
+    const a = await join(link, 'Jess')
+    const b = await join(link, 'Quinn', { touch: true, viewport: { width: 360, height: 780 } })
+    await h.setInputFiles('#file', '.tmp/sync.mp4')
+    await h.click('#moreQualities')
+    await expect(h.locator('#streamToggles input:checked')).toHaveCount(0)
+    await h.check('#streamToggles input[value="480"]')
+    await expect(h.locator('#encoderStats')).toContainText('Standby')
+    await close(h)
+    await h.click('#play')
+    await advancing(a, 0.3)
+    await b.selectOption('#viewerStream', '480')
+    await expect.poll(() => metric(b, 'Stream resolution'), { timeout: 12000 }).toBe('854 × 480')
+    await expect
+      .poll(() => b.locator('video').evaluate((v) => v.videoWidth), { timeout: 15000 })
+      .toBe(854)
+    expect(await a.locator('video').evaluate((v) => v.videoWidth)).toBe(1280)
+    await inSync([h, a, b], 0.35)
+    await dash(h, 'streams')
+    await expect(h.locator('#encoderStats')).toContainText(/preferred|Browser selected/)
+    await tab(h, 'network')
+    await expect(h.locator('#dashGraphs canvas')).toHaveCount(4)
+    await close(h)
+    await seek(h, 60)
+    await advancing(b, 60.3)
+    await inSync([h, a, b], 0.4)
+    await h.click('#play')
+    await inSync([h, a, b], 0.15)
+    await b.selectOption('#viewerStream', '')
+    await expect
+      .poll(() => b.locator('video').evaluate((v) => v.videoWidth), { timeout: 13000 })
+      .toBe(1280)
+    await dash(h, 'streams')
+    await expect(h.locator('#encoderStats')).toContainText('Standby')
+    await h.uncheck('#streamToggles input[value="480"]')
+    await expect(a.locator('#viewerStreamRow')).toBeHidden()
+    await close(h)
+    await h.setInputFiles('#file', '.tmp/silent.mp4')
+    await expect(h.locator('#moreQualities')).toContainText('Manage')
+  })
+})
+
+test('buffer targets, chapters, display modes and authorized double-tap', async ({
+  browser,
+  baseURL,
+}) => {
+  test.skip(!existsSync('.tmp/chapters.mp4'), 'Generate chapter fixtures first')
+  await run(browser, baseURL, async ({ host, join }) => {
+    const { h, link } = await host()
+    const v = await join(link, 'May', { touch: true, viewport: { width: 390, height: 844 } })
+    await v.click('#roomSettings')
+    await v.selectOption('#bufferTarget', '60')
+    await v.click('#preferences .done')
+    await h.setInputFiles('#file', '.tmp/sync.mp4')
+    await h.click('#play')
+    await advancing(v, 0.2)
+    await expect
+      .poll(
+        async () => {
+          const f = await frame(v)
+          return f.end - f.t
+        },
+        { timeout: 17000 },
+      )
+      .toBeGreaterThan(40)
+    await h.click('#play')
+    await inSync([h, v])
+    const box = await v.locator('.picture').boundingBox()
+    const tap = async () => {
+      for (let i = 0; i < 2; i++)
+        await v.touchscreen.tap(box.x + box.width * 0.8, box.y + box.height * 0.5)
+    }
+    const before = (await frame(h)).t
+    await tap()
+    expect((await frame(h)).t).toBeCloseTo(before, 1)
+    await h.click('#roomSettings')
+    await h.check('#viewerControl')
+    await h.click('#preferences .done')
+    await expect(v.locator('#transport')).toBeVisible()
+    await tap()
+    await expect.poll(async () => (await frame(h)).t).toBeGreaterThan(before + 9)
+    await v.click('#watchMenu')
+    await v.selectOption('#pictureSize', 'fill')
+    await expect(v.locator('#film')).toHaveCSS('object-fit', 'cover')
+    await v.selectOption('#pictureSize', 'zoom')
+    await expect(v.locator('#film')).toHaveCSS('transform', /matrix\(1\.35/)
+    await close(v)
+    for (const type of ['mp4', 'mkv']) {
+      await h.setInputFiles('#file', '.tmp/chapters.' + type)
+      await expect(h.locator('#status')).toHaveText('Private preview')
+      await h.click('#play')
+      await expect(v.locator('#status')).toHaveText('Playing', { timeout: 15000 })
+      await v.click('#watchMenu')
+      await expect(v.locator('#chapterList button')).toHaveCount(3)
+      await v.locator('#chapterList button').nth(2).click()
+      await advancing(v, 14.2)
+      await inSync([h, v], 0.25)
+    }
+  })
+})

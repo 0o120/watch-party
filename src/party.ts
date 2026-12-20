@@ -4,6 +4,7 @@ import {
   roles,
   getRelaySockets,
   type Room,
+  type RolesPluginApi,
   type JsonValue,
   type MessageAction,
   type TurnServerConfig,
@@ -24,6 +25,8 @@ import {
   num,
   project,
   record,
+  readInvite,
+  validUser,
   STALE,
   token,
   validState,
@@ -43,11 +46,25 @@ import { Preflight } from './preflight'
 import { Voice } from './voice'
 import { Captions, type CaptionBlock } from './captions'
 import type { AudioChoice } from './matroska'
+import {
+  AccessList,
+  isBuffer,
+  isSize,
+  makePoll,
+  validAvatar,
+  validPoll,
+  sizes,
+  type Access,
+  type Chapter,
+  type Poll,
+  type Size,
+} from './room-options'
 
 const now = () => performance.now()
 const ignore = () => {}
 export const reactions = ['❤️', '😂', '👏', '😮', '🔥', '🍿', '😢', '👍']
 export type Person = {
+  avatar?: number
   name: string
   assist: boolean
   joinedAt: number
@@ -55,20 +72,34 @@ export type Person = {
   typingUntil?: number
   stalledAt?: number
 }
-export type Line = { name?: string; host?: boolean; mine?: boolean; text: string; time: Date }
+export type Line = {
+  name?: string
+  avatar?: number
+  host?: boolean
+  mine?: boolean
+  text: string
+  time: Date
+}
 type Callbacks = {
   chat: (line: Line) => void
   redraw: () => void
   end: (reason: string) => void
   reaction?: (emoji: string, who: string) => void
   finished?: () => void
+  invite?: (invite: Invite) => void
 }
-export type Options = { name: string; invite?: Invite; assist: boolean; turn?: TurnServerConfig }
+export type Options = {
+  name: string
+  avatar?: number
+  invite?: Invite
+  assist: boolean
+  turn?: TurnServerConfig
+}
 const skip = (task: Promise<void>) => void task.catch(ignore)
 
 export class Party {
   readonly host: boolean
-  private room!: Room
+  private room!: Room & RolesPluginApi
   readonly people = new Map<string, Person>()
   readonly clock = new Clock()
   readonly follower: Follower
@@ -161,7 +192,80 @@ export class Party {
   private shared?: Report
   preflight!: Preflight
   voice!: Voice
-  private grant?: string
+  readonly access = new AccessList()
+  private admitted = new Set<string>()
+  private connected = new Set<string>()
+  private blocked = new Set<string>()
+  private epoch = 0
+  rotating = false
+  private until = 0
+  private resumeBreak = false
+  private lowerVolume = false
+  get locked() {
+    return this.host ? this.access.locked : !!this.state?.locked
+  }
+  get cohost() {
+    return !this.host && !!this.state?.moderators?.includes(this.me)
+  }
+  get manages() {
+    return this.host || this.cohost
+  }
+  get ducking() {
+    return this.host ? this.lowerVolume : !!this.state?.duck
+  }
+  get breakSeconds() {
+    const end = this.host ? this.until : this.state?.breakUntil
+    const time = this.host
+      ? now()
+      : this.clock.samples.length
+        ? now() + this.clock.best.delta
+        : (this.state?.at ?? 0) + now() - this.received
+    return end ? Math.max(0, Math.ceil((end - time) / 1000)) : 0
+  }
+  poll?: Poll
+  private ballots = new Map<string, number>()
+  chapters: Chapter[] = []
+  private chapterWire!: MessageAction<JsonValue>
+  bufferChoice = 0
+  readonly extra = new Set<Size>()
+  private chosen = new Map<string, Size>()
+  private pipes = new Map<string, Transfer>()
+  private streams = new Map<Size, { encoder: Transcoder; last: number; at: number }>()
+  readonly history: { up: number; down: number; ping: number | null; buffer: number | null }[] = []
+  get primaryLabel() {
+    if (!this.host) return this.state?.primary ?? 'Host quality'
+    const q = this.quality
+    return q.mode === 'original'
+      ? 'Original'
+      : q.mode === 'auto'
+        ? 'Auto'
+        : q.mode === 'custom'
+          ? 'Custom ' + q.height + 'p'
+          : q.mode + 'p'
+  }
+  get uploaded() {
+    return [...this.pipes.values()].reduce((sum, p) => sum + p.upload, 0)
+  }
+  get cached() {
+    return this.host
+      ? [...this.pipes.values()].reduce((sum, p) => sum + p.cached, 0)
+      : this.transfer.cached
+  }
+  qualityFor(id: string) {
+    return this.chosen.get(id)
+  }
+  get available() {
+    return this.host ? [...this.extra] : (this.state?.variants ?? [])
+  }
+  get performance() {
+    return [
+      { name: this.primaryLabel, encoder: this.encoder },
+      ...[...this.extra].map((size) => ({
+        name: size + 'p',
+        encoder: this.streams.get(size)?.encoder,
+      })),
+    ]
+  }
   private typingAt = 0
   private reconnecting = false
   private reconnectAt = 0
@@ -174,7 +278,7 @@ export class Party {
     return this.host ? !!this.heldAt : !!this.state?.holding
   }
   get allowsControl() {
-    return this.host ? !!this.grant : !!this.state?.control
+    return this.host ? this.access.everyone : !!this.state?.control
   }
   get canControl() {
     return (
@@ -196,17 +300,21 @@ export class Party {
     this.host = !opts.invite
     this.follower = new Follower(video)
   }
-  private async connect() {
+  private async connect(next?: { invite: Invite; identity: UserIdentity }) {
+    const epoch = ++this.epoch
     // The default ephemeral identity is reused within a tab. Give each new
     // room its own host identity, including when the same tab hosts again.
-    let invite = this.opts.invite
-    let identity: UserIdentity | 'none' = 'none'
+    let invite = next?.invite ?? this.opts.invite
+    let identity: UserIdentity | 'none' = next?.identity ?? 'none'
     if (!invite) {
       identity = await createUserIdentity()
       if (this.closed) return
       invite = createInvite(identity.userId)
     }
     this.admin = invite.admin
+    this.connected.clear()
+    this.admitted.clear()
+    this.blocked.clear()
     this.room = joinRoom(
       {
         appId: 'io.github.0o120.watch-party.v1',
@@ -230,6 +338,7 @@ export class Party {
       invite.room,
     )
     this.room.onError((e) => {
+      if (epoch !== this.epoch || this.closed) return
       if (e.code === 'peer-connect-failed')
         this.network = 'A direct connection failed. Try another network or add a TURN server.'
       if (e.code === 'relay-failed')
@@ -240,6 +349,37 @@ export class Party {
     })
     this.timeline = this.room.makeAction<JsonValue>('wp1-state', { roles: 'admin' })
     this.control = this.room.makeAction<JsonValue>('wp1-control')
+    this.chapterWire = this.room.makeAction<JsonValue>('wp-chapters', { roles: 'admin' })
+    this.chapterWire.onReceive(
+      ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength <= 60000,
+    )
+    this.chapterWire.onMessage((data, { userId, roles }) => {
+      if (
+        this.host ||
+        epoch !== this.epoch ||
+        userId !== this.admin ||
+        !roles.includes('admin') ||
+        !this.info ||
+        !record(data) ||
+        !this.media ||
+        data.media !== this.media ||
+        !Array.isArray(data.chapters) ||
+        data.chapters.length > 160
+      )
+        return
+      const chapters: Chapter[] = []
+      for (const c of data.chapters) {
+        if (
+          !record(c) ||
+          typeof c.title !== 'string' ||
+          c.title.length > 80 ||
+          !num(c.t, this.info.duration)
+        )
+          return
+        chapters.push({ t: c.t, title: clean(c.title) })
+      }
+      this.chapters = chapters
+    })
     this.subtitleWire = this.room.makeAction<JsonValue>('wp-text', { roles: 'admin' })
     this.subtitleWire.onReceive(
       ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength <= 48000,
@@ -272,15 +412,21 @@ export class Party {
       this.msg({ type: 'voice', joined, talking }, target),
     )
     this.preflight = new Preflight(this.room, this.host, this.admin, () => this.active)
-    this.transfer = new Transfer(this.host, this.me, this.admin, this.room)
-    this.transfer.assist = this.opts.assist
-    this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist, joinedAt: now() })
+    this.pipes.clear()
+    this.transfer = this.pipe()
+    this.people.set(this.me, {
+      name: this.opts.name,
+      avatar: this.opts.avatar,
+      assist: this.opts.assist,
+      joinedAt: now(),
+    })
     this.timeline.onReceive(
       ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength < 4096,
     )
     this.timeline.onMessage((data, { userId, roles }) => {
       if (
         !this.host &&
+        epoch === this.epoch &&
         userId === this.admin &&
         roles.includes('admin') &&
         validState(data) &&
@@ -289,35 +435,40 @@ export class Party {
         this.accept(data)
     })
     this.control.onReceive(({ byteLength }) => byteLength <= 4096)
-    this.control.onMessage((data, { userId }) => this.handle(userId, data))
+    this.control.onMessage((data, { userId }) => {
+      if (epoch === this.epoch) this.handle(userId, data)
+    })
     this.room.onUserJoin(({ userId }) => {
-      if (this.closed || userId === this.me) return
-      this.transfer.join(userId)
-      this.hello(userId)
+      if (this.closed || userId === this.me || epoch !== this.epoch) return
+      this.connected.add(userId)
       if (this.host) {
+        if (this.rotating || !this.access.admit(userId)) {
+          this.blocked.add(userId)
+          this.msg(
+            { type: 'removed', reason: this.access.banned.has(userId) ? 'ban' : 'lock' },
+            userId,
+          )
+          return
+        }
+        this.admit(userId)
         this.send()
         this.transfer.announce(userId)
       } else if (userId === this.admin) {
+        this.admit(userId)
         this.resetClock()
         this.ping()
         this.ask()
-      } else this.transfer.advertise()
+      } else if (
+        !this.failedAt &&
+        (this.state?.members?.includes(userId) || (this.state && !this.state.members))
+      )
+        this.admit(userId)
     })
     this.room.onUserLeave(({ userId }) => {
-      const person = this.people.get(userId)
-      if (person) this.event(person.name + ' left')
-      this.people.delete(userId)
-      this.preflight.leave(userId)
-      this.voice.remove(userId)
-      for (const key of ['command', 'react', 'typing', 'voice']) this.limits.delete(key + userId)
-      this.transfer.leave(userId)
-      this.ready.delete(userId)
-      this.requestedLead.delete(userId)
-      this.encoder?.auto?.leave(userId)
-      this.limits.delete(userId)
-      this.limits.delete('all' + userId)
-      this.limits.delete('ask' + userId)
-      this.limits.delete('health' + userId)
+      if (epoch !== this.epoch || this.closed) return
+      this.connected.delete(userId)
+      this.blocked.delete(userId)
+      this.forget(userId)
       if (userId === this.admin && !this.host) this.lost()
       if (this.host) this.send()
       this.ui.redraw()
@@ -411,14 +562,23 @@ export class Party {
     this.ui.chat({ text, time: new Date() })
   }
   private msg(data: JsonValue, target?: string) {
-    if (!this.closed) skip(this.control.send(data, { target }))
+    const to = target ?? [...this.admitted]
+    if (!this.closed && to.length) skip(this.control.send(data, { target: to }))
   }
   private hello(target?: string) {
-    this.msg({ type: 'hello', name: this.opts.name, assist: this.opts.assist }, target)
+    this.msg(
+      {
+        type: 'hello',
+        name: this.opts.name,
+        avatar: this.opts.avatar ?? 0,
+        assist: this.opts.assist,
+      },
+      target,
+    )
   }
   assist(value: boolean) {
     this.opts.assist = value
-    this.transfer.setAssist(value)
+    for (const pipe of this.pipes.values()) pipe.setAssist(value)
     this.people.get(this.me)!.assist = value
     this.hello()
   }
@@ -429,8 +589,270 @@ export class Party {
     this.limits.set(id, entries)
     return false
   }
+  private admit(id: string) {
+    if (id === this.me || this.admitted.has(id) || this.blocked.has(id)) return
+    this.admitted.add(id)
+    for (const pipe of this.pipes.values()) pipe.join(id)
+    this.hello(id)
+    if (!this.host && id !== this.admin) this.transfer.advertise()
+  }
+  private forget(id: string) {
+    this.admitted.delete(id)
+    const person = this.people.get(id)
+    if (person) this.event(person.name + ' left')
+    this.people.delete(id)
+    this.preflight.leave(id)
+    this.voice.remove(id)
+    for (const key of [
+      '',
+      'command',
+      'react',
+      'typing',
+      'voice',
+      'all',
+      'ask',
+      'health',
+      'manage',
+      'size',
+      'vote',
+    ])
+      this.limits.delete(key + id)
+    for (const pipe of this.pipes.values()) pipe.leave(id)
+    this.ready.delete(id)
+    this.requestedLead.delete(id)
+    this.encoder?.auto?.leave(id)
+    if (this.chosen.delete(id)) this.trimStreams()
+    if (this.host && this.ballots.delete(id)) this.tally()
+  }
+  setRole(id: string, role: Access) {
+    if (!this.host || !this.admitted.has(id)) return
+    this.access.set(id, role)
+    this.send()
+    this.ui.redraw()
+  }
+  private manage(op: string, options: Record<string, JsonValue> = {}) {
+    if (this.cohost && this.state?.control)
+      this.msg(
+        {
+          type: 'manage',
+          op,
+          ...options,
+          control: this.state.control,
+          session: this.state.session,
+        },
+        this.admin,
+      )
+  }
+  setLock(value: boolean) {
+    if (!this.host) return this.manage('lock', { value })
+    if (value) {
+      // Only devices present at lock time may reconnect.
+      for (const id of this.access.known) if (!this.admitted.has(id)) this.access.remove(id)
+    }
+    this.access.locked = value
+    this.send()
+    this.ui.redraw()
+  }
+  setDucking(value: boolean) {
+    if (!this.host) return
+    this.lowerVolume = value
+    this.send()
+  }
+  removeUser(id: string, ban = false) {
+    if (!this.host) {
+      if (!ban) this.manage('kick', { id })
+      return
+    }
+    const person = this.people.get(id)
+    if (!person || id === this.me || this.rotating) return
+    this.blocked.add(id)
+    this.access.remove(id, ban ? person.name : undefined)
+    this.msg({ type: 'removed', reason: ban ? 'ban' : 'kick' }, id)
+    this.forget(id)
+    this.send()
+    if (ban) void this.regenerate(id)
+    this.ui.redraw()
+  }
+  unban(id: string) {
+    if (this.host && this.access.banned.delete(id)) skip(this.room.unban(id))
+  }
+  async regenerate(removed?: string) {
+    if (!this.host || this.rotating || this.closed) return
+    this.rotating = true
+    try {
+      const identity = await createUserIdentity()
+      const invite = createInvite(identity.userId)
+      if (this.closed) return
+      if (removed) {
+        // Admission and media access have already been revoked. Give a
+        // cooperative client time to receive the reason and leave before
+        // the transport closes. Never let a nonresponsive guest stall us.
+        const deadline = now() + 900
+        while (this.connected.has(removed) && now() < deadline && !this.closed)
+          await new Promise((resolve) => window.setTimeout(resolve, 40))
+        if (this.closed) return
+        if (this.access.banned.has(removed)) skip(this.room.ban(removed))
+      }
+      const recipients = [...this.admitted]
+      if (recipients.length) {
+        await Promise.race([
+          this.control
+            .send({ type: 'move', fragment: invite.admin + invite.key }, { target: recipients })
+            .catch(ignore),
+          new Promise((resolve) => window.setTimeout(resolve, 1600)),
+        ])
+        await new Promise((resolve) => window.setTimeout(resolve, 250))
+      }
+      await this.move(invite, identity)
+      this.event('New invite created. Previous links have expired.')
+    } catch {
+      this.network = 'Could not replace the invite. Retry or end the room.'
+    } finally {
+      this.rotating = false
+      this.ui.redraw()
+    }
+  }
+  private async move(invite: Invite, identity?: UserIdentity) {
+    if (this.closed) return
+    const listen = this.voice.joined
+    const position = this.position
+    const playing = this.active && !['paused', 'finished'].includes(this.mode)
+    const previous = this.me
+    this.reconnecting = true
+    this.epoch++
+    if (this.host && this.active) {
+      this.mode = 'paused'
+      this.video.pause()
+      this.cancelEncoding()
+    }
+    if (!this.host) {
+      this.opts.invite = invite
+      this.ui.invite?.(invite)
+      this.lost()
+      this.state = undefined
+      this.admin = invite.admin
+    }
+    this.voice.close()
+    this.preflight.close()
+    for (const pipe of this.pipes.values()) pipe.clear()
+    this.chosen.clear()
+    this.people.clear()
+    this.limits.clear()
+    this.admitted.clear()
+    this.connected.clear()
+    try {
+      await this.room.leave()
+      if (this.closed) return
+      if (this.host) this.rotating = false
+      await this.connect(identity ? { identity, invite } : undefined)
+      if (this.closed) return
+      this.reconnecting = false
+      if (listen) this.voice.join()
+      if (this.host) {
+        const vote = this.ballots.get(previous)
+        if (vote !== undefined) {
+          this.ballots.delete(previous)
+          this.ballots.set(this.me, vote)
+        }
+        if (this.info) this.preflight.preview(streamProfile(this.info, this.quality))
+        if (this.active) this.reset(playing, position)
+        else this.send()
+      } else this.refresh()
+    } finally {
+      this.reconnecting = false
+    }
+  }
+  takeBreak(seconds: number) {
+    if (!this.host) return this.manage('break', { seconds })
+    if (!this.active || !integer(seconds, 3600)) return
+    if (!seconds) {
+      this.until = 0
+      if (this.resumeBreak && this.mode === 'paused') this.toggle()
+      else this.send()
+      this.resumeBreak = false
+    } else {
+      const playing = this.mode !== 'paused' && this.mode !== 'finished'
+      if (playing) this.toggle()
+      this.resumeBreak = playing || this.resumeBreak
+      this.until = now() + seconds * 1000
+      this.send()
+    }
+  }
+  startPoll(question: string, choices: string[]) {
+    const poll = makePoll(question, choices)
+    if (!poll || !this.manages) return false
+    if (!this.host) this.manage('poll', { question: poll.question, choices: poll.choices })
+    else {
+      this.poll = poll
+      this.ballots.clear()
+      this.tally()
+    }
+    return true
+  }
+  vote(index: number) {
+    if (!this.poll || this.poll.closed || !integer(index, this.poll.choices.length - 1)) return
+    if (!this.host) this.msg({ type: 'vote', id: this.poll.id, index }, this.admin)
+    else {
+      this.ballots.set(this.me, index)
+      this.tally()
+    }
+  }
+  endPoll(clear = false) {
+    if (!this.host) return this.manage(clear ? 'clear' : 'endPoll')
+    if (!this.poll) return
+    if (clear) {
+      this.poll = undefined
+      this.ballots.clear()
+      this.msg({ type: 'poll', value: null })
+    } else {
+      this.poll.closed = true
+      this.tally()
+    }
+  }
+  private tally() {
+    if (!this.poll) return
+    if (!this.poll.closed) {
+      this.poll.totals = this.poll.choices.map(() => 0)
+      for (const v of this.ballots.values()) this.poll.totals[v]++
+    }
+    this.poll.mine = this.ballots.get(this.me) ?? -1
+    for (const id of this.admitted)
+      this.msg({ type: 'poll', value: { ...this.poll, mine: this.ballots.get(id) ?? -1 } }, id)
+  }
   private handle(user: string, data: unknown) {
     if (!record(data) || this.closed || this.limited('all' + user, 60, 3000)) return
+    if (!this.host && user === this.admin) {
+      if (data.type === 'removed') {
+        this.ui.end(
+          data.reason === 'lock'
+            ? 'This room is locked.'
+            : data.reason === 'ban'
+              ? 'You were banned from this room.'
+              : 'The host removed you from the room.',
+        )
+        return
+      }
+      if (
+        data.type === 'move' &&
+        !this.reconnecting &&
+        typeof data.fragment === 'string' &&
+        data.fragment.length === 44
+      ) {
+        const base = location.origin + location.pathname
+        const invite = readInvite(base + '#' + data.fragment, base)
+        if (invite)
+          void this.move(invite).catch(() =>
+            this.ui.end('The room moved. Ask the host for the new link.'),
+          )
+        return
+      }
+      if (data.type === 'poll') {
+        if (data.value === null) this.poll = undefined
+        else if (validPoll(data.value)) this.poll = data.value
+        return
+      }
+    }
+    if (!this.admitted.has(user)) return
     if (
       data.type === 'hello' &&
       typeof data.name === 'string' &&
@@ -443,13 +865,22 @@ export class Party {
       if (known && known.name !== name) return
       if (known) known.assist = data.assist
       else {
-        this.people.set(user, { name, assist: data.assist, joinedAt: now() })
+        this.people.set(user, {
+          name,
+          avatar: validAvatar(data.avatar) ? data.avatar : 0,
+          assist: data.assist,
+          joinedAt: now(),
+        })
         this.shared = undefined
         this.event(name + ' joined')
         this.hello(user)
         this.voice.sync(user)
         this.preflight.join(user)
-        if (this.host) this.shareSubtitles(user)
+        if (this.host) {
+          this.shareSubtitles(user)
+          this.sendChapters(user)
+          this.tally()
+        }
       }
       if (this.host) {
         this.send()
@@ -460,6 +891,46 @@ export class Party {
     }
     const person = this.people.get(user)
     if (person && user !== this.me) {
+      if (
+        this.host &&
+        data.type === 'vote' &&
+        this.poll &&
+        !this.poll.closed &&
+        this.poll.id === data.id &&
+        integer(data.index, this.poll.choices.length - 1) &&
+        !this.limited('vote' + user, 5, 2500)
+      ) {
+        this.ballots.set(user, data.index)
+        this.tally()
+        return
+      }
+      if (
+        this.host &&
+        data.type === 'manage' &&
+        this.access.role(user) === 'cohost' &&
+        data.session === this.session &&
+        data.control === this.access.grant(user) &&
+        !this.limited('manage' + user, 6, 3000)
+      ) {
+        if (data.op === 'lock' && typeof data.value === 'boolean') this.setLock(data.value)
+        if (data.op === 'break' && integer(data.seconds, 3600)) this.takeBreak(data.seconds)
+        if (
+          data.op === 'kick' &&
+          validUser(data.id) &&
+          data.id !== this.me &&
+          this.access.role(data.id) !== 'cohost'
+        )
+          this.removeUser(data.id)
+        if (
+          data.op === 'poll' &&
+          typeof data.question === 'string' &&
+          Array.isArray(data.choices) &&
+          data.choices.every((x) => typeof x === 'string')
+        )
+          this.startPoll(data.question, data.choices)
+        if (data.op === 'endPoll' || data.op === 'clear') this.endPoll(data.op === 'clear')
+        return
+      }
       if (
         data.type === 'voice' &&
         typeof data.joined === 'boolean' &&
@@ -489,10 +960,11 @@ export class Party {
       if (
         data.type === 'transport' &&
         this.host &&
-        this.grant &&
+        !this.until &&
+        typeof data.control === 'string' &&
         this.media &&
         this.info &&
-        data.control === this.grant &&
+        data.control === this.access.grant(user) &&
         data.session === this.session &&
         data.media === this.media &&
         data.gen === this.gen &&
@@ -546,6 +1018,7 @@ export class Party {
       if (this.seen.size > 400) this.seen.delete(this.seen.values().next().value!)
       this.ui.chat({
         name: person.name,
+        avatar: person.avatar,
         host: user === this.admin,
         text: clean(data.text),
         time: new Date(),
@@ -553,8 +1026,21 @@ export class Party {
     }
     if (this.host) {
       if (
+        data.type === 'quality' &&
+        person &&
+        this.media &&
+        data.media === this.media &&
+        data.gen === this.gen &&
+        (data.size === '' || (isSize(data.size) && this.extra.has(data.size))) &&
+        !this.limited('size' + user, 5, 3000)
+      ) {
+        this.choose(user, data.size || undefined)
+        return
+      }
+      if (
         data.type === 'health' &&
         person &&
+        !this.chosen.has(user) &&
         this.encoder?.auto &&
         data.gen === this.gen &&
         data.media === this.media &&
@@ -580,6 +1066,7 @@ export class Party {
           this.position < this.info.duration - 3
         ) {
           this.encoder.close()
+          this.closeStreams()
           this.transfer.clear()
           this.gen++
           this.last = 0
@@ -594,7 +1081,8 @@ export class Party {
       }
       if (data.type === 'ask' && !this.limited('ask' + user, 2, 1500)) {
         this.send()
-        this.transfer.announce(user)
+        this.pipe(this.chosen.get(user)).announce(user)
+        this.sendChapters(user)
         this.hello(user)
       }
       if (data.type === 'ready' && data.gen === this.gen && data.media === this.media)
@@ -604,7 +1092,11 @@ export class Party {
         person &&
         data.gen === this.gen &&
         data.media === this.media &&
-        (data.seconds === 15 || data.seconds === 21 || data.seconds === 24)
+        (data.seconds === 15 ||
+          data.seconds === 21 ||
+          data.seconds === 24 ||
+          data.seconds === 30 ||
+          data.seconds === 60)
       )
         this.requestedLead.set(user, data.seconds)
     } else if (
@@ -633,6 +1125,7 @@ export class Party {
     this.msg({ type: 'chat', id: token(), text: body })
     this.ui.chat({
       name: this.opts.name,
+      avatar: this.opts.avatar,
       host: this.host,
       mine: true,
       text: body,
@@ -642,7 +1135,7 @@ export class Party {
   }
   setViewerControl(on: boolean) {
     if (!this.host || this.closed) return
-    this.grant = on ? token() : undefined
+    this.access.setEveryone(on)
     this.send()
   }
   private command(op: 'pause' | 'resume' | 'seek', t = 0) {
@@ -755,7 +1248,14 @@ export class Party {
       this.ui.end('The host ended the room.')
       return
     }
-    const changed = s.gen !== this.state?.gen || this.failedAt > 0
+    if (s.members && !s.members.includes(this.me)) return
+    for (const id of this.connected) {
+      if (id === this.admin || !s.members || s.members.includes(id)) this.admit(id)
+      else if (this.admitted.has(id)) this.forget(id)
+    }
+    const changed =
+      s.gen !== this.state?.gen || this.failedAt > 0 || s.variant !== this.state?.variant
+    if (s.media !== this.media) this.chapters = []
     const paused = s.mode === 'paused' && this.state?.mode !== 'paused'
     if (this.failedAt) this.event('Host reconnected')
     this.failedAt = 0
@@ -771,6 +1271,8 @@ export class Party {
       this.reader?.close()
       this.reader = undefined
       this.transfer.clear()
+      this.transfer = this.pipe(s.variant)
+      this.transfer.limit = this.bufferChoice
       this.follower.reset()
       this.lastLead = 0
       this.lagSince = 0
@@ -817,9 +1319,10 @@ export class Party {
     const playing = s.mode === 'playing' || (s.mode === 'scheduled' && hostNow >= s.go)
     const plan = bufferPlan(this.clock.best.rtt, this.handheld, this.follower.stressed)
     // The host limits the shared window; a guest can only request a preset.
-    if (plan.lead !== this.lastLead) {
-      this.lastLead = plan.lead
-      this.msg({ type: 'lead', media: s.media, gen: s.gen, seconds: plan.lead }, this.admin)
+    const lead = this.bufferChoice || plan.lead
+    if (lead !== this.lastLead) {
+      this.lastLead = lead
+      this.msg({ type: 'lead', media: s.media, gen: s.gen, seconds: lead }, this.admin)
     }
     this.startGoal = Math.min(plan.start, this.reader.appendLimit)
     this.follower.align(t, playing, s.rate, this.startGoal, force)
@@ -868,18 +1371,164 @@ export class Party {
     this.follow(true)
     this.ask()
   }
+  setBuffer(seconds: number) {
+    if (!isBuffer(seconds)) return
+    this.bufferChoice = seconds
+    if (!this.host) this.transfer.limit = seconds
+    this.lastLead = 0
+    if (this.host) this.send()
+    else this.follow()
+  }
+  private audience(size?: Size) {
+    return [...this.admitted].filter((id) => this.chosen.get(id) === size)
+  }
+  private pipe(size?: Size) {
+    const name = size ?? ''
+    const old = this.pipes.get(name)
+    if (old) return old
+    const pipe = new Transfer(
+      this.host,
+      this.me,
+      this.admin,
+      this.room,
+      this.host ? () => this.audience(size) : () => [...this.admitted],
+      size ? String(sizes.indexOf(size)) : '',
+    )
+    pipe.assist = this.opts.assist
+    for (const id of this.admitted) pipe.join(id)
+    this.pipes.set(name, pipe)
+    return pipe
+  }
+  setExtra(size: Size, on: boolean) {
+    if (!this.host || !this.info || !isSize(size) || size === this.quality.mode) return
+    if (on) this.extra.add(size)
+    else {
+      this.extra.delete(size)
+      for (const id of this.audience(size)) this.choose(id)
+    }
+    this.trimStreams()
+    this.send()
+  }
+  watch(size?: Size) {
+    if (this.host || !this.media || (size && !this.available.includes(size))) return
+    this.pipe(size)
+    this.msg({ type: 'quality', media: this.media, gen: this.gen, size: size ?? '' }, this.admin)
+  }
+  private choose(id: string, size?: Size) {
+    if (this.chosen.get(id) === size) return
+    this.pipe(this.chosen.get(id)).leave(id)
+    this.pipe(this.chosen.get(id)).join(id)
+    if (size) this.chosen.set(id, size)
+    else this.chosen.delete(id)
+    this.encoder?.auto?.leave(id)
+    this.trimStreams()
+    this.startStreams()
+    this.send()
+    this.pipe(size).announce(id)
+    this.shareSubtitles(id)
+  }
+  private endStream(size: Size) {
+    this.streams.get(size)?.encoder.close()
+    this.streams.delete(size)
+    this.pipes.get(size)?.clear()
+  }
+  private closeStreams() {
+    for (const size of this.streams.keys()) this.endStream(size)
+  }
+  private trimStreams() {
+    for (const size of this.streams.keys())
+      if (!this.extra.has(size) || !this.audience(size).length) this.endStream(size)
+  }
+  private startStreams() {
+    if (!this.host || !this.media || !this.sourceFile || !this.info) return
+    for (const size of this.extra) {
+      if (this.streams.has(size) || !this.audience(size).length) continue
+      const pipe = this.pipe(size)
+      const fail = (why: string) => {
+        if (!this.streams.has(size)) return
+        this.notice = size + 'p is unavailable. Viewers returned to the main stream. ' + why
+        this.endStream(size)
+        this.setExtra(size, false)
+      }
+      const encoder = new Transcoder(
+        this.sourceFile,
+        this.info,
+        quality(size),
+        (init, p) => {
+          const output = this.streams.get(size)
+          if (output?.encoder !== encoder) return
+          output.last = p.meta.n
+          this.send()
+          if ((init && !pipe.add(init)) || !pipe.add(p)) {
+            fail('The media window could not accommodate this stream.')
+            return
+          }
+          this.fillStream(size)
+        },
+        fail,
+        undefined,
+        false,
+        this.selectedAudio,
+      )
+      this.streams.set(size, { encoder, last: 0, at: 0 })
+      this.fillStream(size)
+    }
+  }
+  private fillStream(size: Size) {
+    const output = this.streams.get(size)
+    if (!output) return
+    output.at = now()
+    const pipe = this.pipe(size)
+    const end = pipe.metas.get(output.last)?.end ?? 0
+    if (
+      end >= output.encoder.profile.duration ||
+      end >= this.position + this.windowFor(size) ||
+      pipe.size > MAX_CACHE - MAX_FRAGMENT
+    )
+      return
+    output.encoder.request(this.position)
+  }
+  private streamState(base: Snapshot, size: Size): Snapshot {
+    const output = this.streams.get(size)!
+    const last = output.last
+    const first =
+      [...this.pipe(size).metas.values()].find((m) => m.n && m.end > base.t - 8)?.n ?? last
+    return {
+      ...base,
+      first,
+      last,
+      variant: size,
+      info: output.encoder.profile,
+      seeds: this.audience(size)
+        .filter((id) => this.people.get(id)?.assist)
+        .sort(),
+      window: this.windowFor(size) > 30 ? 60 : 30,
+    }
+  }
+  private sendChapters(target?: string) {
+    const to = target ?? [...this.admitted]
+    if (!this.host || !this.media || !this.chapters.length || !to.length) return
+    skip(this.chapterWire.send({ media: this.media, chapters: this.chapters }, { target: to }))
+  }
   private send() {
-    if (!this.host || !this.transfer || this.closed) return
+    if (!this.host || !this.transfer || this.closed || this.reconnecting) return
     const t = (this.target = this.media ? this.position : 0)
     const first =
       [...this.transfer.metas.values()].find((m) => m.n && m.end > t - 8)?.n ?? this.last
     const seeds = [...this.people]
-      .filter(([u, p]) => u !== this.me && p.assist)
+      .filter(([u, p]) => u !== this.me && p.assist && !this.chosen.has(u))
       .map(([u]) => u)
       .sort()
     const s: Snapshot = {
       v: 1,
-      ...(this.grant ? { control: this.grant } : {}),
+      members: [...this.admitted],
+      moderators: [...this.admitted].filter((id) => this.access.role(id) === 'cohost'),
+      locked: this.access.locked,
+      duck: this.lowerVolume,
+      ...(this.until ? { breakUntil: this.until } : {}),
+      primary: this.primaryLabel,
+      variants: [...this.extra],
+      window: this.lead > 30 ? 60 : 30,
       ...(this.heldAt ? { holding: true } : {}),
       session: this.session,
       media: this.media,
@@ -898,7 +1547,18 @@ export class Party {
     this.state = s
     this.lastSend = now()
     this.transfer.state(s, t, 0)
-    skip(this.timeline.send(s))
+    const editions = new Map<Size, Snapshot>()
+    for (const size of this.streams.keys()) {
+      const alt = this.streamState(s, size)
+      this.pipe(size).state(alt, t, 0)
+      editions.set(size, alt)
+    }
+    for (const id of this.admitted) {
+      const size = this.chosen.get(id)
+      const state = (size && editions.get(size)) || s
+      const grant = this.access.grant(id)
+      skip(this.timeline.send(grant ? { ...state, control: grant } : state, { target: id }))
+    }
   }
   shareSubtitles(target?: string) {
     if (!this.host || !this.active || this.closed) return
@@ -909,11 +1569,11 @@ export class Party {
       this.subtitleKey = key
       this.subtitleAt = now()
     }
-    if (tracks.length || this.subtitleSeq)
+    if ((tracks.length || this.subtitleSeq) && this.admitted.size)
       skip(
         this.subtitleWire.send(
           { tracks, gen: this.gen, media: this.media, seq: ++this.subtitleSeq },
-          { target },
+          { target: target ?? [...this.admitted] },
         ),
       )
   }
@@ -964,6 +1624,7 @@ export class Party {
         actionable?: boolean
         dolby?: 'ac3' | 'eac3'
         choices?: AudioChoice[]
+        chapters?: Chapter[]
         selected?: number
         subtitles?: { id: string; label: string }[]
         cues?: CaptionBlock[]
@@ -974,7 +1635,7 @@ export class Party {
         idle?: number
       }
     }) => {
-      if (w !== this.worker) return
+      if (w !== this.worker || (this.reconnecting && this.active)) return
       if (data.error) {
         this.fail(data.actionable ? data.error : data.error + ' ' + conversion)
         return
@@ -987,6 +1648,7 @@ export class Party {
           return
         }
         this.info = data.info
+        this.chapters = (data.chapters ?? []).filter((c) => num(c.t, data.info!.duration))
         this.audioChoices = data.choices ?? []
         this.selectedAudio = data.selected
         this.captions.embedded = (data.subtitles ?? []).map((x) => ({ ...x, cues: [] }))
@@ -1053,6 +1715,7 @@ export class Party {
   }
   setQuality(choice: Quality) {
     if (!this.host || !this.info || this.loading || this.closed) return
+    if (isSize(choice.mode) && this.extra.has(choice.mode)) this.setExtra(choice.mode, false)
     this.quality = choice
     if (choice.mode === 'original') this.smart = false
     this.preflight.preview(streamProfile(this.info, choice))
@@ -1078,6 +1741,7 @@ export class Party {
     )
   }
   private cancelEncoding() {
+    this.closeStreams()
     this.encoder?.close()
     this.encoder = undefined
     this.localParts.clear()
@@ -1171,8 +1835,15 @@ export class Party {
     if (this.encoder?.auto && (this.mode === 'preparing' || this.people.size === 1)) return 8
     // Keep the existing repair allowance and room for one unusually large
     // fragment. The hard byte check in fill also handles bitrate peaks.
-    const requested = Math.max(15, ...this.requestedLead.values())
-    const rate = this.streamInfo?.mbps ?? 0
+    return this.windowFor()
+  }
+  private windowFor(size?: Size) {
+    const requested = Math.max(
+      15,
+      this.bufferChoice,
+      ...this.audience(size).map((id) => this.requestedLead.get(id) ?? 0),
+    )
+    const rate = (size ? this.streams.get(size)?.encoder.profile.mbps : this.streamInfo?.mbps) ?? 0
     const capacity = rate > 0 ? Math.floor(((MAX_CACHE - MAX_FRAGMENT) * 8) / (rate * 1e6)) - 8 : 24
     return Math.min(requested, Math.max(10, capacity))
   }
@@ -1227,7 +1898,9 @@ export class Party {
       this.openEncoder(learned)
       if (this.reader) this.localParts.set(0, this.init!)
     }
+    this.startStreams()
     this.send()
+    this.sendChapters()
     if (!this.encoder) this.transfer.add(this.init!)
     this.fill()
   }
@@ -1237,6 +1910,8 @@ export class Party {
       return
     }
     if (!this.info || !this.init || this.loading) return
+    this.until = 0
+    this.resumeBreak = false
     this.heldAt = 0
     if (['playing', 'scheduled', 'preparing', 'buffering'].includes(this.mode)) {
       this.mode = 'paused'
@@ -1268,6 +1943,8 @@ export class Party {
       return
     }
     if (!this.host || !this.info || !Number.isFinite(t)) return
+    this.until = 0
+    this.resumeBreak = false
     const playing = ['playing', 'buffering', 'scheduled', 'preparing'].includes(this.mode)
     this.video.pause()
     const position = Math.max(0, Math.min(t, this.info.duration - 0.04))
@@ -1281,6 +1958,8 @@ export class Party {
   }
   private broadcast() {
     const time = now()
+    if (this.reconnecting) return
+    if (this.until && time >= this.until) this.takeBreak(0)
     this.feedLocal()
     if (this.restore && !this.loading && this.pendingStart === undefined && this.info) {
       const restore = this.restore
@@ -1328,6 +2007,12 @@ export class Party {
     }
     this.target = this.position
     if (this.state) this.transfer.state(this.state, this.target, 0)
+    for (const [size, stream] of this.streams) {
+      const pipe = this.pipe(size)
+      if (this.state) pipe.state(this.streamState(this.state, size), this.target, 0)
+      if (time - stream.at > 420) this.fillStream(size)
+      pipe.pump()
+    }
     if (time - this.lastFill > 420) this.fill()
     this.transfer.pump()
     const until = this.transfer.metas.get(this.last)?.end ?? 0
@@ -1351,7 +2036,7 @@ export class Party {
     }
     if (this.mode !== 'paused' && time - this.lastIndex >= 5000) {
       this.lastIndex = time
-      this.transfer.announce()
+      for (const pipe of this.pipes.values()) pipe.announce()
     }
     if (this.mode === 'preparing') {
       const waited = time - this.preparing
@@ -1512,10 +2197,23 @@ export class Party {
     if (this.host && this.active) this.shareSubtitles()
     const x = this.transfer,
       sample = this.measure
+    const upload = this.uploaded
+    const raw = [...this.pipes.values()].reduce((total, p) => total + p.raw, 0)
     const factor = 0.008 / Math.max(1, now() - sample.at)
-    this.up = (x.upload - sample.up) * factor
-    this.down = (x.raw - sample.down) * factor
-    this.measure = { at: now(), up: x.upload, down: x.raw }
+    this.up = Math.max(0, upload - sample.up) * factor
+    this.down = Math.max(0, raw - sample.down) * factor
+    this.measure = { at: now(), up: upload, down: raw }
+    const buffers = [...this.people.values()].flatMap(
+      (p) => recentReport(p.report, now())?.buffer ?? [],
+    )
+    const { ping, buffer } = this.connection
+    this.history.push({
+      up: this.up,
+      down: this.down,
+      ping,
+      buffer: this.host ? (buffers.length ? Math.min(...buffers) : null) : (buffer ?? null),
+    })
+    if (this.history.length > 60) this.history.shift()
     if (x.retries - this.retriesAtLastSample >= 3) this.retryUntil = now() + 6000
     this.retriesAtLastSample = x.retries
     const offline =
@@ -1575,6 +2273,13 @@ export class Party {
     this.ui.redraw()
   }
   stop(keepFile = false) {
+    if (!keepFile) {
+      this.extra.clear()
+      this.chosen.clear()
+    }
+    this.chapters = []
+    this.until = 0
+    this.resumeBreak = false
     this.preflight?.cancel()
     this.preflight?.preview()
     this.heldAt = 0

@@ -1,6 +1,7 @@
 import { readBytes, type WorkerSource } from './media-source'
 import { plainText, type CaptionBlock } from './captions'
 import { clean } from './protocol'
+import type { Chapter } from './room-options'
 
 const clusterId = 0x1f43b675
 const decoder = new TextDecoder()
@@ -36,6 +37,65 @@ function* fields(b: Uint8Array) {
 }
 function uint(b: Uint8Array) {
   return b.length <= 8 ? b.reduce((x, y) => 256 * x + y, 0) : 0
+}
+function chapterList(data: Uint8Array, origin: number) {
+  const chapters: Chapter[] = []
+  function visit(b: Uint8Array, depth: number) {
+    if (depth > 8 || chapters.length >= 160) return
+    for (const node of fields(b)) {
+      if (chapters.length >= 160) break
+      if (node.id !== 0xb6) continue
+      let t = -1,
+        title = '',
+        hidden = false
+      for (const v of fields(node.data)) {
+        if (v.id === 0x91) t = uint(v.data) / 1e9
+        if (v.id === 0x98 && uint(v.data)) hidden = true
+        if (v.id === 0x80 && !title)
+          for (const f of fields(v.data))
+            if (f.id === 0x85) title = clean(decoder.decode(f.data)).slice(0, 80)
+      }
+      if (!hidden && t >= 0)
+        chapters.push({
+          t: Math.max(0, t - origin),
+          title: title || 'Chapter ' + (chapters.length + 1),
+        })
+      visit(node.data, depth + 1)
+    }
+  }
+  for (const e of fields(data)) {
+    if (e.id === 0x45b9) {
+      visit(e.data, 0)
+      if (chapters.length) break
+    }
+  }
+  return chapters.sort((a, b) => a.t - b.t)
+}
+
+export async function mkvChapters(file: WorkerSource, origin: number) {
+  const b = await readBytes(file, 0, Math.min(file.size, 128 * 1024))
+  const segment = Array.from(fields(b)).find((e) => e.id === 0x18538067)
+  if (!segment) return []
+  const id = 0x1043a770
+  let pos = 0
+  for (const node of fields(segment.data)) {
+    if (node.id === clusterId) break
+    if (node.id === id) return chapterList(node.data, origin)
+    if (node.id !== 0x114d9b74) continue
+    for (const seek of fields(node.data)) {
+      if (seek.id !== 0x4dbb) continue
+      const values = Array.from(fields(seek.data))
+      const type = values.find((v) => v.id === 0x53ab)
+      const offset = values.find((v) => v.id === 0x53ac)
+      if (type && uint(type.data) === id && offset) pos = segment.from + uint(offset.data)
+    }
+  }
+  if (pos > 0 && pos < file.size) {
+    const range = await readBytes(file, pos, Math.min(file.size, pos + 256 * 1024))
+    const h = header(range, 0)
+    if (h?.id === id) return chapterList(range.subarray(h.from, h.to), origin)
+  }
+  return []
 }
 type Track = { id: string; label: string; ass: boolean }
 

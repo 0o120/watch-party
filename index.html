@@ -31,6 +31,15 @@
       </div>
       <div class="row" id="roomTools" hidden>
         <button
+          class="quiet"
+          id="dashboardButton"
+          aria-label="Host dashboard"
+          title="Host dashboard"
+          hidden
+        >
+          <i data-lucide="layout-dashboard"></i><span>Dashboard</span>
+        </button>
+        <button
           id="queueButton"
           class="quiet"
           aria-label="Playback queue"
@@ -69,9 +78,17 @@
               </div>
             </div>
             <label for="name">Display name</label>
-            <div class="field">
-              <i data-lucide="user-round"></i
-              ><input
+            <div class="profileRow">
+              <button
+                id="avatarButton"
+                type="button"
+                aria-label="Choose profile picture"
+                aria-controls="avatars"
+                aria-expanded="false"
+              >
+                ＋
+              </button>
+              <input
                 id="name"
                 required
                 autocomplete="off"
@@ -79,6 +96,10 @@
                 placeholder="Enter your name"
               />
             </div>
+            <div id="avatars" role="group" aria-label="Preset avatars" hidden></div>
+            <label class="check" id="rememberLabel"
+              ><input type="checkbox" id="rememberMe" />Remember me on this device</label
+            >
             <div id="disclosure" hidden>
               <label class="check"
                 ><input type="checkbox" id="assist" checked />Help share video with other
@@ -109,13 +130,7 @@
       <section class="screen">
         <div class="stage" id="stage">
           <div class="picture">
-            <video
-              id="film"
-              playsinline
-              disablepictureinpicture
-              disableremoteplayback
-              preload="auto"
-            ></video>
+            <video id="film" playsinline disableremoteplayback preload="auto"></video>
             <canvas id="mappedVideo" hidden aria-hidden="true"></canvas>
             <svg class="filter-defs" width="0" height="0" aria-hidden="true">
               <defs>
@@ -166,6 +181,11 @@
             <span id="status" role="status" hidden></span>
             <div id="subtitles" dir="auto" hidden></div>
             <div id="overlayChat"></div>
+            <div id="tapFeedback" hidden></div>
+            <div id="intermission" hidden>
+              <strong>Intermission</strong><b id="remaining"></b
+              ><button id="finishBreak" hidden>End break</button>
+            </div>
             <div id="reactionLayer" aria-hidden="true"></div>
             <button id="resume" hidden></button>
           </div>
@@ -205,7 +225,14 @@
               <button id="fullReact" class="icon" aria-label="Send reaction" title="Send reaction">
                 <i data-lucide="smile-plus"></i>
               </button>
-              <button id="cc" class="icon" aria-label="Subtitles" title="Subtitles">
+              <button
+                id="watchMenu"
+                class="icon"
+                aria-label="Playback options"
+                title="Playback options"
+              >
+                <i data-lucide="ellipsis"></i></button
+              ><button id="cc" class="icon" aria-label="Subtitles" title="Subtitles">
                 <i data-lucide="captions"></i>
               </button>
               <button
@@ -309,6 +336,9 @@
               <i data-lucide="activity"></i><span>Test upload</span>
             </button>
           </div>
+          <button id="moreQualities" class="quiet">
+            <i data-lucide="layers"></i><span>Manage broadcast qualities</span>
+          </button>
           <p id="speedResult" hidden></p>
         </section>
         <div class="under">
@@ -323,6 +353,10 @@
             </div>
           </div>
           <div id="spec" hidden></div>
+          <label id="viewerStreamRow" hidden
+            >Playback quality
+            <select id="viewerStream"></select
+          ></label>
           <div id="permission" hidden></div>
           <div id="upNext" hidden><span></span><button id="skipNext">Play next</button></div>
           <div role="alert" id="warning" hidden></div>
@@ -336,6 +370,7 @@
               <span id="method"></span>
               <span id="healthReason"></span>
             </div>
+            <div id="graphs" class="graphs"></div>
             <dl id="metrics"></dl>
             <label class="check" id="inRoomAssist"
               ><input type="checkbox" id="forwarding" checked />Help upload video to other
@@ -375,6 +410,7 @@
               <button id="voiceSound" hidden>Enable sound</button>
               <span id="voiceError" role="status"></span>
             </div>
+            <button id="voteButton" hidden></button>
             <div id="social">
               <button class="quiet" id="react"><i data-lucide="smile-plus"></i>React</button>
               <button class="quiet" id="voice">
@@ -423,6 +459,122 @@
         <button class="icon close" aria-label="Close"><i data-lucide="x"></i></button>
       </form>
       <h2 id="heading"></h2>
+      <section id="dashboard" hidden>
+        <div id="dashSummary"></div>
+        <nav id="dashTabs" aria-label="Dashboard sections">
+          <button data-tab="participants">People</button
+          ><button data-tab="streams">Broadcast</button><button data-tab="network">Network</button
+          ><button data-tab="activities">Activities</button>
+        </nav>
+        <div id="dashConfirm" role="alert" hidden>
+          <p id="confirmText"></p>
+          <div class="row">
+            <button id="cancelAction">Cancel</button
+            ><button class="primary" id="confirmAction">Confirm</button>
+          </div>
+        </div>
+        <p id="dashMessage" role="status"></p>
+        <div id="participants" class="tab">
+          <div class="accessTools">
+            <label class="check"><input id="lockRoom" type="checkbox" />Lock room</label>
+            <button id="newLink"><i data-lucide="refresh-cw"></i>Replace invite</button>
+          </div>
+          <p id="accessHint"></p>
+          <div id="memberList"></div>
+          <div id="bannedList"></div>
+          <p id="banHint">
+            Ban removes this browser identity and replaces the invite. Without accounts, someone
+            with a fresh identity and the new link can return.
+          </p>
+        </div>
+        <div id="streams" class="tab" hidden>
+          <h3>Broadcast qualities</h3>
+          <p id="streamHint"></p>
+          <div id="streamToggles"></div>
+          <p>
+            Additional qualities start when selected by a viewer. Each active quality uses more
+            processing power and upload bandwidth.
+          </p>
+          <h3>Encoder performance</h3>
+          <div id="encoderStats"></div>
+          <p>
+            1× means real time. The acceleration preference comes from the encoder configuration.
+            Your browser may choose a different device.
+          </p>
+          <label class="check"
+            ><input id="duck" type="checkbox" />Lower movie volume during speech</label
+          >
+          <p>
+            Briefly reduce movie volume for people in voice chat, then restore their own volume.
+          </p>
+        </div>
+        <div id="network" class="tab" hidden>
+          <h3>Last 60 seconds</h3>
+          <p>Room upload and download, slowest measured ping and lowest viewer buffer.</p>
+          <div id="dashGraphs" class="graphs"></div>
+          <div id="dashNetwork"></div>
+        </div>
+        <div id="activities" class="tab" hidden>
+          <h3>Intermission</h3>
+          <p>Pause the room together. A playing movie resumes when the countdown ends.</p>
+          <div class="row breakRow">
+            <label for="breakTime">Seconds</label
+            ><input id="breakTime" type="number" min="1" max="3600" step="1" value="300" /><button
+              id="takeBreak"
+            >
+              Start break
+            </button>
+          </div>
+          <h3>Room poll</h3>
+          <form id="pollForm" autocomplete="off">
+            <label for="question">Question</label
+            ><input
+              id="question"
+              required
+              maxlength="120"
+              placeholder="What should we watch next?"
+            />
+            <label for="choices">Options · one per line</label
+            ><textarea
+              id="choices"
+              rows="3"
+              maxlength="365"
+              required
+              placeholder="Comedy&#10;Adventure&#10;Sci-fi"
+            ></textarea>
+            <button class="primary">Start poll</button>
+          </form>
+          <button id="viewPoll" hidden>View poll</button>
+        </div>
+      </section>
+      <section id="ballot" hidden>
+        <h3 id="pollTitle"></h3>
+        <div id="votes"></div>
+        <p id="pollCount" role="status"></p>
+        <button id="closePoll" hidden>End voting</button>
+      </section>
+      <section id="playback" hidden>
+        <label id="qualityChoice" hidden
+          >Playback quality
+          <select id="myStream"></select
+        ></label>
+        <label
+          >Picture size<select id="pictureSize">
+            <option value="fit">Fit · entire picture</option>
+            <option value="fill">Fill · crop to frame</option>
+            <option value="zoom">Zoom · 1.35×</option>
+          </select></label
+        >
+        <button id="pip">
+          <i data-lucide="picture-in-picture-2"></i><span>Picture-in-picture</span>
+        </button>
+        <p id="pipNote" role="status"></p>
+        <div id="chapterBox" hidden>
+          <h3>Chapters</h3>
+          <div id="chapterList"></div>
+        </div>
+        <button class="primary done">Done</button>
+      </section>
       <section id="preferences" hidden>
         <div id="hostOptions">
           <label class="check"
@@ -446,6 +598,17 @@
           >
           <p>Offer to resume on this device. Turn off to clear saved positions.</p>
         </div>
+        <label for="bufferTarget">Buffer ahead</label>
+        <select id="bufferTarget">
+          <option value="0">Auto · recommended</option>
+          <option value="15">15 seconds</option>
+          <option value="30">30 seconds</option>
+          <option value="60">60 seconds</option>
+        </select>
+        <p>
+          More reserve uses more data and memory. The video bitrate and available space limit the
+          actual buffer.
+        </p>
         <label class="check"
           ><input id="showChat" type="checkbox" checked />Show messages in fullscreen</label
         >
@@ -503,6 +666,7 @@
         <button class="primary done">Done</button>
       </section>
       <section id="voicePanel" hidden>
+        <div id="voiceLevels"></div>
         <p>
           Voice connects only people who join. Listen without a microphone, or enable yours to talk.
           The app never records voice.
@@ -526,10 +690,23 @@
           screen. For HDR movies, the host can choose Convert to SDR to brighten playback for
           everyone.
         </p>
+        <h3>Manage the room</h3>
+        <p>
+          Open Dashboard to set permissions, offer more video qualities, lock the room, replace the
+          invite, run a poll or take a timed break. Each new video starts with one broadcast
+          quality. Voice ducking is off until the host enables it under Broadcast.
+        </p>
+        <h3>Personalize playback</h3>
+        <p>
+          Use the three dots on the player for quality, sizing, chapters and picture-in-picture.
+          With playback permission, double-tap the left or right side to skip ten seconds. Choose a
+          buffer target in Room settings. Adjust individual voices in Voice settings.
+        </p>
         <h3>Join from a link</h3>
         <p>
-          Open the invite, enter your name and join. The host controls playback. Your volume is
-          yours. Viewers can help upload video to each other.
+          Open the invite, choose a name and a preset avatar, then join. Remember me saves both on
+          this device only if you check it. The host can share playback controls. Viewers can help
+          upload video to each other.
         </p>
         <h3>Share with people you trust</h3>
         <p>

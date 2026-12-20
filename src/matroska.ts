@@ -18,7 +18,7 @@ import { detectHdr } from './hdr'
 import { readBytes, type WorkerSource } from './media-source'
 import { aacStream, dolbyCodec } from './aac'
 import { aac } from './quality'
-import { mkvText } from './mkv-text'
+import { mkvText, mkvChapters } from './mkv-text'
 import { clean } from './protocol'
 
 export function mediaSource(file: WorkerSource) {
@@ -177,6 +177,7 @@ export async function openRemux(
   // Audio preroll can give the first video frame a positive timestamp.
   // Anchor remuxed files to that picture for preview and every viewer.
   const origin = first.timestamp
+  const chapters = mp4 ? [] : await mkvChapters(file, origin).catch(() => [])
   const captions = mp4 ? undefined : await mkvText(file, origin).catch(() => undefined)
   const duration = ((await input.getDurationFromMetadata()) ?? 0) - origin
   if (!(duration > 0 && duration <= 604800))
@@ -249,7 +250,7 @@ export async function openRemux(
     }
     const end = key ? Math.min(duration, key.timestamp - origin) : duration
     if (end <= start || end - start > MAX_TIME) throw new Error(LIMIT)
-    if (end > t + 30 && start > t) return
+    if (end > t + Math.max(30, lead) && start > t) return
     let audioConfig = audio?.config
     if (convert) {
       // Keep the video packets intact, including HDR. Convert only the
@@ -315,5 +316,13 @@ export async function openRemux(
     cursor = { generation, n: n + 1, key: end >= duration ? null : key, audio: sound }
     return { n, start, end, cues, init: join(init, 1024 * 1024), bytes: join(frames, MAX_FRAGMENT) }
   }
-  return { info, read, dolby, choices, selected: audio?.index, subtitles: captions?.labels }
+  return {
+    info,
+    read,
+    dolby,
+    choices,
+    selected: audio?.index,
+    subtitles: captions?.labels,
+    chapters,
+  }
 }

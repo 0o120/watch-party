@@ -3,7 +3,14 @@ import { AutoRate, streamProfile, type Quality } from './quality'
 import { supportedAudio } from './player'
 import { startWorker, type VideoSource } from './media-source'
 
-type Encoded = { init?: Piece; p: Piece; mbps: number; codec?: string }
+type Encoded = {
+  init?: Piece
+  p: Piece
+  mbps: number
+  codec?: string
+  acceleration: HardwareAcceleration
+  elapsed: number
+}
 export class Transcoder {
   readonly profile: Info
   readonly auto?: AutoRate
@@ -14,6 +21,8 @@ export class Transcoder {
   private initialized = false
   private bytes = 0
   private seconds = 0
+  acceleration = 'Starting'
+  speed = 0
 
   constructor(
     private file: VideoSource,
@@ -70,6 +79,14 @@ export class Transcoder {
       this.pending = 0
       this.initialized = true
       this.profile.mbps = data.mbps
+      this.acceleration =
+        data.acceleration === 'prefer-software'
+          ? 'Software preferred'
+          : data.acceleration === 'prefer-hardware'
+            ? 'Hardware preferred'
+            : 'Browser selected'
+      const speed = ((data.p.meta.end - data.p.meta.start) * 1000) / Math.max(1, data.elapsed)
+      this.speed = this.speed ? this.speed * 0.65 + speed * 0.35 : speed
       if (data.init && data.codec)
         this.profile.mime = this.profile.mime.replace(/avc1\.[\da-f]+/i, data.codec)
       this.bytes += data.p.meta.size

@@ -6,17 +6,33 @@
 
 **Join** — Open the invite, enter your name and choose **Join & watch**. Use **Tap to play** if prompted. You control your own sound and fullscreen. **Sync** returns you to the host's position. Viewers help upload verified video by default. Disable this before joining or under **Connection details** on metered networks.
 
-The host can use Space to pause or resume and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
+Click the picture beside **Display name** to choose a preset or use your initial. **Remember me on this device** starts unchecked. When enabled, the app stores only your display name and avatar choice for your profile in this browser. Uncheck it to forget both. Playback positions have a separate setting.
+
+People with playback access can use Space to pause or resume and the arrow keys to skip ten seconds. Double-tap the left or right side of the picture on a touchscreen to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
+
+Open **Playback options** (three dots) to choose Fit, Fill or Zoom, use picture-in-picture when supported, switch between offered streams, or jump to an embedded chapter with playback permission. Chapter navigation supports MP4 chapter lists and referenced chapter tracks plus standard MKV chapters. The player shows up to 160 entries. The browser's floating video window omits in-page overlays such as captions, reactions, chat and local picture filters.
 
 In fullscreen, the controls fade out after three seconds of playback without interaction. Tap the picture, move the pointer or press Tab to bring them back. The bar stays visible while paused, while adjusting a slider or using keyboard controls, and while Picture settings is open.
+
+## Dashboard
+
+Open **Dashboard** in the header as the host.
+
+- **People** shows each viewer's connection, buffer and selected quality. Assign Room default, Watch only, Playback control or Co-host. Only the host can appoint co-hosts. Co-hosts can pause, resume, seek, run polls, start or end breaks, lock the room and kick ordinary viewers. The host alone can choose media, manage encodes, change roles, replace invites, ban or end the room.
+- **Lock room** keeps new people out and allows connected browser identities to reconnect. **Kick** removes someone who can return with a valid invite if the room is unlocked. **Ban** blocks that browser identity and replaces the invite. Without accounts, a new browser identity with the new link can return. Unbanning an identity does not restore a previous invite.
+- **Replace invite** moves connected participants to a fresh encrypted room. The host keeps the film and queue. Playback can pause briefly during reconnection. Use **Copy invite** again for anyone joining later. People who miss the change need the new link. Microphones must be enabled again after the move.
+- **Broadcast** manages additional qualities and voice ducking. Encoder performance shows output seconds produced per second of processing and the bitrate per active quality. The [WebCodecs acceleration setting](https://developer.mozilla.org/en-US/docs/Web/API/VideoEncoder/configure) expresses a preference. The browser chooses the actual encoder and may use software.
+- **Network** charts the past minute of upload, download, ping and buffer. Each person's **Connection details** includes local charts. The host sees the slowest measured ping and the lowest reported viewer buffer.
+- **Activities** starts a timed intermission of 1 to 3,600 seconds. A playing movie resumes when the timer expires or a moderator ends the break. An already paused movie stays paused. Start a poll with two to six options. Everyone can vote and change their vote until a moderator closes it.
 
 ## Room settings
 
 The sliders in the room header open **Room settings**. Settings for the room appear only for the host.
 
-- **Allow viewer controls** starts off. When enabled, everyone can pause, resume and seek the current broadcast, including with Space and the arrow keys. Only the host can start a new video, change audio or quality, control the queue or end the room. Disabling access revokes pending commands. The host remains the source of playback state.
+- **Allow viewer controls** starts off. This sets the default for viewers without an individual override. Playback control covers pause, resume and seek during a broadcast. The host checks every command and can revoke access at any time.
 - **Pause for sustained buffering** is optional. After a viewer reports a stall for four seconds, the room can pause for up to twelve seconds. The host can resume sooner. A cooldown prevents repeated pauses.
 - **Adaptive bitrate** reduces the target when viewers struggle. Enabling it from Original selects Auto. On fixed presets the selected bitrate becomes the upper limit. Auto already includes this feature.
+- **Buffer ahead** offers Auto, 15, 30 or 60 seconds. It sets a target for ongoing playback. Startup can begin with a shorter reserve. The host can request a larger shared window, and viewers can choose their own targets. Available memory, keyframes, bandwidth and bitrate limit the effective reserve.
 - **Keep screen awake** requests a screen wake lock during visible playback on supported devices. The browser can decline it. Playback releases the lock when paused, hidden or stopped.
 
 ## Queue and resume
@@ -36,6 +52,8 @@ Open **Subtitles** in the player to select an embedded MKV text track or import 
 **React** sends a floating emoji. A typing indicator shares activity without sharing draft text. Incoming messages briefly appear over fullscreen video. Each person can disable these overlays in room settings.
 
 Choose **Join voice** to listen. Only **Enable mic** requests microphone access. Hold the talk button or V to speak, or turn off push-to-talk in Voice settings for a mute toggle. **Leave voice** stops the microphone and remote audio. Voice is live over WebRTC and the app makes no recording. Voice participants may be able to record what they hear. A rebuilt connection requires enabling the microphone again.
+
+Adjust other participants' voice levels individually under **Voice settings**. The host can enable **Lower movie volume during speech** under Dashboard → Broadcast. It starts off and applies only to participants listening in voice. The app restores each listener's chosen movie volume when speech stops. Some mobile browsers restrict programmatic volume changes.
 
 ## Chat on phones
 
@@ -77,7 +95,11 @@ Transfer totals use B, KB, MB and GB with 1,000 bytes per KB. Hover over a value
 
 ## Broadcast quality
 
-Choose a setting below the preview before pressing Play. A manually selected file starts on **Original quality**. During playback select a new setting and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture and all viewers share one stream.
+Each video starts with **one** broadcast quality. Select the main quality below the preview. To offer more, use **Manage broadcast qualities** or Dashboard → Broadcast. Select additional 480p, 720p, 1080p or 2160p presets. Choose Original as the main quality if you want to include the untouched source picture. Viewers can change their own **Playback quality** without changing anyone else's.
+
+One encoder per additional quality starts when someone selects it. People watching the same quality share an encoder and can exchange verified blocks. When the last viewer switches away, the extra encoder and its cached media are released. Removing an option moves its viewers to the main stream. Extra encodes cost CPU or GPU time, memory and upload bandwidth. A device that cannot sustain an additional stream can fall back to the main one. There is no upscaling.
+
+During playback, select a new main quality and choose **Apply quality**. The room briefly refills its buffer at the current position. The host keeps the source picture.
 
 | Mode | Video sent to viewers |
 | --- | --- |
@@ -146,7 +168,7 @@ GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero)
 ## How playback works
 
 - The host's video element supplies the clock. A worker uses [MP4Box.js](https://github.com/gpac/mp4box.js) to locate MP4 metadata and index keyframes, even with a trailing movie index. For MKV it loads [Mediabunny](https://mediabunny.dev/guide/media-sinks) on demand, reads encoded packets around the current playhead and creates [fragmented MP4](https://mediabunny.dev/guide/output-formats) for both host and viewers. Players serialize Media Source appends and evictions.
-- The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Keyframes, bitrate and an 80 MiB encoded cache limit constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
+- The host announces a rolling window, normally 15 seconds ahead and 8 behind. Touch devices or higher latency connections can request 21 seconds ahead. A depleted buffer raises the target to 24 seconds. Manual targets allow up to 60 seconds of lead. Keyframes, bitrate and an 80 MiB encoded cache limit per stream constrain the actual window. Browser decode buffers and the file index use additional memory. Every seek starts a new generation. Only the invite-bound host can publish state and block hashes.
 - Viewers pipeline up to 16 requests. Each 64 KiB block travels in messages of at most 15 KiB of payload, avoiding a separate network handshake per block. Reassembly is bounded by the request, sender and generation. The receiver checks SHA-256 for the complete block before forwarding or playback. Viewers reserve different blocks, exchange availability and fall back to the host when necessary. Actual host savings depend on connectivity and peer speed.
 - **Connection details** shows the current playable buffer, the start target, drift, round-trip time, verified payload origins and retries. A viewer normally waits for 4 seconds before playing, 6 on touch devices or higher latency paths, and 8 after a stall. A late join or recovery can start up to 2 seconds behind. A small buffer, a long wait or the end of the movie can reduce the start target. Once video is ready, the host normally allows guests up to 4.2 seconds to prepare. Auto and 2160p can wait up to 8.5 seconds if no guest is ready. Each guest can finish buffering independently.
 - Four timestamps per clock sample estimate offset. Automatic corrections tolerate up to 2 seconds of drift without seeking and avoid speeding up a viewer with a low buffer. **Sync**, host pauses and explicit seeks realign the timeline. A viewer can repair browser-evicted ranges from the verified cache. Missing host snapshots freeze playback after 4.2 seconds. A disconnected viewer retries the same invite with backoff and rejoins the host’s current position. The room closes after a further 20 seconds without recovery.
@@ -174,6 +196,7 @@ npm run fixture:hdr
 npm run fixture:opus
 npm run fixture:dolby
 npm run fixture:room
+npm run fixture:chapters
 npm run build
 npm run e2e
 ```
@@ -188,7 +211,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "viewer controls require|multilingual audio|queue advances|typing, reactions|published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|automatic audio|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "simultaneous qualities|buffer targets|shared poll|viewer controls require|multilingual audio|queue advances|typing, reactions|published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|automatic audio|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 

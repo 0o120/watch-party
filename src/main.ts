@@ -5,7 +5,11 @@ import {
   SlidersHorizontal,
   Link2,
   LogOut,
-  UserRound,
+  LayoutDashboard,
+  Ellipsis,
+  Layers,
+  PictureInPicture2,
+  RefreshCw,
   Play,
   ArrowLeft,
   LockKeyhole,
@@ -46,8 +50,12 @@ import { formatBytes, formatPing, recentReport, REPORT_TTL, type Reading } from 
 import { bufferAt, clean, inviteUrl, readInvite } from './protocol'
 import { $, field, show, text, button, label, tag, clock } from './dom'
 import { RoomUI } from './room-ui'
+import { profile } from './profile'
+import { avatarText } from './room-options'
+import { Dashboard } from './dashboard'
 import './style.css'
 import './room.css'
+import './dashboard.css'
 
 createIcons({
   icons: {
@@ -56,7 +64,11 @@ createIcons({
     SlidersHorizontal,
     Link2,
     LogOut,
-    UserRound,
+    LayoutDashboard,
+    Ellipsis,
+    Layers,
+    PictureInPicture2,
+    RefreshCw,
     Play,
     ArrowLeft,
     LockKeyhole,
@@ -91,7 +103,9 @@ const v = $<HTMLVideoElement>('film'),
   dlg = $<HTMLDialogElement>('dialog')
 const picture = pictureControls(v)
 const base = location.origin + location.pathname
+const identity = profile()
 let party: Party | undefined
+let dashboard: Dashboard | undefined
 let tools: RoomUI | undefined
 let joining = false
 let invite = readInvite(location.href, base)
@@ -202,7 +216,13 @@ $('entry').onsubmit = (e) => {
     }
     history.replaceState(null, '', inviteUrl(base, invite))
   }
-  void open({ name, invite, assist: field('assist').checked, turn: turnConfig })
+  void open({
+    name,
+    avatar: identity.submit(),
+    invite,
+    assist: field('assist').checked,
+    turn: turnConfig,
+  })
 }
 async function open(opts: Options) {
   if (party) return
@@ -215,6 +235,10 @@ async function open(opts: Options) {
       chat: addLine,
       reaction: (emoji, name) => tools?.reaction(emoji, name),
       finished: () => tools?.library?.finished(),
+      invite: (next) => {
+        invite = next
+        history.replaceState(null, '', inviteUrl(base, next))
+      },
       redraw: () => {
         if (party?.me) render()
       },
@@ -227,6 +251,7 @@ async function open(opts: Options) {
     ])
     if (p !== party || !p.me) return
     tools = new RoomUI(p, panel, render)
+    dashboard = new Dashboard(p, panel)
     show('lobby', false)
     show('lobbyTools', false)
     show('room')
@@ -258,6 +283,9 @@ async function open(opts: Options) {
 function leave(reason = '', keep = false) {
   const old = party
   party = undefined
+  dashboard?.close()
+  dashboard = undefined
+  identity.reset()
   tools?.close()
   tools = undefined
   old?.close()
@@ -301,6 +329,8 @@ $('retry').onclick = () => {
 $('leave').onclick = () => (party?.host ? panel('confirm', 'End the room for everyone?') : leave())
 $('end').onclick = () => leave('Room ended.')
 window.addEventListener('pagehide', () => {
+  dashboard?.close()
+  dashboard = undefined
   tools?.close()
   tools = undefined
   party?.close()
@@ -554,12 +584,16 @@ field('scrub').onchange = () => {
   party?.seek(+field('scrub').value)
 }
 field('volume').oninput = () => {
-  v.volume = +field('volume').value
-  v.muted = v.volume === 0
+  if (dashboard) dashboard.volume = +field('volume').value
+  else v.volume = +field('volume').value
+  v.muted = +field('volume').value === 0
 }
 $('sound').onclick = () => {
   v.muted = !v.muted
-  if (!v.muted && !v.volume) v.volume = 0.7
+  if (!v.muted && !v.volume) {
+    if (dashboard) dashboard.volume = 0.7
+    else v.volume = 0.7
+  }
   render()
 }
 document.addEventListener('keydown', (e) => {
@@ -622,7 +656,8 @@ function addLine(line: Line) {
   if (line.name) {
     el.classList.toggle('mine', !!line.mine)
     el.classList.toggle('from-host', !!line.host)
-    const avatar = tag('span', Array.from(line.name)[0].toUpperCase(), 'avatar')
+    const avatar = tag('span', avatarText(line.name, line.avatar), 'avatar')
+    avatar.dataset.portrait = String(line.avatar ?? 0)
     avatar.setAttribute('aria-hidden', 'true')
     const row = tag('div', '', 'byline')
     const name = tag('b', line.name)
@@ -679,7 +714,8 @@ function people(p: Party, mine: Reading) {
       const fit = tag('span', '', 'fit')
       const ping = tag('span', '', 'ping')
       ping.title = host ? 'Slowest measured round trip to a viewer' : 'Round trip to the host'
-      const avatar = tag('span', Array.from(user.name)[0].toUpperCase(), 'avatar')
+      const avatar = tag('span', avatarText(user.name, user.avatar), 'avatar')
+      avatar.dataset.portrait = String(user.avatar ?? 0)
       avatar.setAttribute('aria-hidden', 'true')
       const metrics = tag('div', '', 'peerStats')
       metrics.append(status, reserve, ping)
@@ -697,9 +733,10 @@ function people(p: Party, mine: Reading) {
     if (row.reserve.textContent !== reserve) row.reserve.textContent = reserve
     const member = id === p.me ? p.voice.joined : p.voice.members.has(id)
     const talking = id === p.me ? p.voice.talking : p.voice.speakers.has(id)
-    const voice = member ? (talking ? 'Talking' : 'Voice') : ''
+    const moderator = p.host ? p.access.role(id) === 'cohost' : p.state?.moderators?.includes(id)
+    const voice = member ? (talking ? 'Talking' : 'Voice') : moderator ? 'Co-host' : ''
     if (row.voice.textContent !== voice) row.voice.textContent = voice
-    row.voice.hidden = !member
+    row.voice.hidden = !voice
     const check = p.host && !host && p.info ? p.preflight.results.get(id) : undefined
     const fit = check
       ? ['Video · ' + check.fit, check.mbps === undefined ? '' : check.mbps.toFixed(1) + ' Mbps']
@@ -752,10 +789,12 @@ function diagnostics(p: Party, buffer: number) {
       p.active && p.streamInfo ? p.streamInfo.width + ' × ' + p.streamInfo.height : '—',
     'Stream codecs': p.active && p.streamInfo ? p.streamInfo.mime.split('"')[1] : '—',
     'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
+    'Video encoder':
+      p.host && p.active ? (p.performance[0].encoder?.acceleration ?? 'Video passthrough') : '—',
     Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
     'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
     'From host': x.fromHost,
-    Cached: x.cached,
+    Cached: p.cached,
     'Local picture': p.info ? picture.label : '—',
     Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
     'Playback rate': v.playbackRate.toFixed(3) + '×',
@@ -764,7 +803,7 @@ function diagnostics(p: Party, buffer: number) {
     Download: p.down.toFixed(2) + ' Mbps',
     'From viewers': x.fromGuests,
     Forwarded: x.forwarded,
-    Sent: x.upload,
+    Sent: p.uploaded,
     Retries: String(x.retries),
     'Duplicate or invalid': x.raw - x.fromHost - x.fromGuests,
     'First ICE path': p.path,
@@ -799,6 +838,7 @@ function render() {
   const p = party
   if (!p?.transfer) return
   tools?.draw()
+  dashboard?.draw()
   const control = p.canControl
   if (!control) seeking = false
   show('transport', control)
@@ -891,7 +931,7 @@ function render() {
   } else show('status', false)
   $('sound').classList.toggle('alt', v.muted)
   label('sound', v.muted ? 'Unmute' : 'Mute')
-  field('volume').value = String(v.muted ? 0 : v.volume)
+  field('volume').value = String(v.muted ? 0 : (dashboard?.volume ?? v.volume))
   if (
     !p.host &&
     p.mode === 'playing' &&

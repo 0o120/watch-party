@@ -1,4 +1,5 @@
 import type { Hdr } from './hdr'
+import type { Size } from './room-options'
 
 export const BLOCK = 64 * 1024
 // Trystero 0.27 sends actions up to 16 KiB inline, including its header
@@ -99,6 +100,15 @@ export type Piece = { meta: Meta; bytes: Uint8Array<ArrayBuffer> }
 export type Mode =
   'idle' | 'preparing' | 'scheduled' | 'playing' | 'paused' | 'buffering' | 'finished' | 'ended'
 export type Snapshot = {
+  members?: string[]
+  moderators?: string[]
+  locked?: boolean
+  duck?: boolean
+  breakUntil?: number
+  window?: number
+  variant?: Size
+  variants?: Size[]
+  primary?: string
   control?: string
   holding?: boolean
   v: 1
@@ -127,6 +137,23 @@ export const clean = (s: string) => s.replace(/[\p{Cc}\p{Bidi_Control}]/gu, ' ')
 export function validState(s: unknown): s is Snapshot {
   if (
     !record(s) ||
+    (s.members !== undefined &&
+      (!Array.isArray(s.members) || s.members.length > 24 || !s.members.every(validUser))) ||
+    (s.moderators !== undefined &&
+      (!Array.isArray(s.moderators) ||
+        s.moderators.length > 24 ||
+        !s.moderators.every(validUser))) ||
+    (s.locked !== undefined && typeof s.locked !== 'boolean') ||
+    (s.duck !== undefined && typeof s.duck !== 'boolean') ||
+    (s.breakUntil !== undefined &&
+      (!num(s.breakUntil) || !num(s.at) || s.breakUntil > s.at + 3601000)) ||
+    (s.window !== undefined && s.window !== 30 && s.window !== 60) ||
+    (s.variants !== undefined &&
+      (!Array.isArray(s.variants) ||
+        s.variants.length > 4 ||
+        !s.variants.every((x) => typeof x === 'string' && /^(480|720|1080|2160)$/.test(x)))) ||
+    (s.variant !== undefined && (!Array.isArray(s.variants) || !s.variants.includes(s.variant))) ||
+    (s.primary !== undefined && (typeof s.primary !== 'string' || s.primary.length > 48)) ||
     (s.control !== undefined && (typeof s.control !== 'string' || !id.test(s.control))) ||
     (s.holding !== undefined && typeof s.holding !== 'boolean') ||
     s.v !== 1 ||
@@ -181,7 +208,7 @@ export function newer(s: Snapshot, prev?: Snapshot) {
       (s.gen !== prev.gen || s.media === prev.media))
   )
 }
-export const scope = (s: Snapshot) => s.media + '.' + s.gen
+export const scope = (s: Snapshot) => s.media + '.' + s.gen + (s.variant ? '.' + s.variant : '')
 export const blockId = (n: number, i: number) => n + '-' + i
 export function validMeta(m: unknown): m is Meta {
   return (
@@ -204,7 +231,7 @@ export const permitted = (m: Meta, s: Snapshot, time: number, age = 0) =>
     (m.n >= s.first &&
       m.n <= s.last &&
       m.end > time - 10 &&
-      m.start < time + 30 &&
+      m.start < time + (s.window === 60 ? 60 : 30) &&
       m.end <= s.info.duration + 0.1))
 
 export async function digest(data: Uint8Array<ArrayBuffer>) {

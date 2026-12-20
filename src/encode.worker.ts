@@ -275,7 +275,13 @@ async function open({ file, profile, t, audioCodecs, software, selected }: Start
       encoder.close()
       input.dispose()
     }
-    return { p, init, mbps, codec: init ? avcCodec(videoConfig.description) : undefined }
+    return {
+      p,
+      init,
+      mbps,
+      codec: init ? avcCodec(videoConfig.description) : undefined,
+      acceleration: config.hardwareAcceleration,
+    }
   }
 }
 
@@ -284,10 +290,11 @@ export async function handle({ data }: MessageEvent) {
   try {
     if (data.file) read = await open(data)
     if (!read) throw new Error(unsupported)
+    const started = performance.now()
     const result = await read(data.mbps)
     const transfer = [result.p.bytes.buffer]
     if (result.init) transfer.push(result.init.bytes.buffer)
-    self.postMessage(result, { transfer })
+    self.postMessage({ ...result, elapsed: performance.now() - started }, { transfer })
   } catch (error) {
     self.postMessage({
       error:

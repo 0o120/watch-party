@@ -13,6 +13,11 @@ export class Voice {
   readonly speakers = new Set<string>()
   private local?: MediaStream
   private incoming = new Map<string, HTMLAudioElement>()
+  private volumes = new Map<string, number>()
+  private meters = new Map<string, { node: MediaStreamAudioSourceNode; meter: AnalyserNode }>()
+  private context?: AudioContext
+  private heard = 0
+  private samples = new Float32Array(512)
   private closed = false
   private request = 0
   private attached = new Set<string>()
@@ -34,6 +39,8 @@ export class Voice {
       this.detach(userId)
       const player = new Audio()
       this.incoming.set(userId, player)
+      player.volume = this.volume(userId)
+      this.meter(userId, stream)
       player.srcObject = stream
       player.autoplay = true
       void this.play(player)
@@ -51,6 +58,7 @@ export class Voice {
   }
   resume() {
     this.error = ''
+    void this.context?.resume().catch(() => {})
     for (const player of this.incoming.values()) void this.play(player)
   }
   get enabled() {
@@ -58,6 +66,12 @@ export class Voice {
   }
   join() {
     if (this.closed || this.joined) return
+    try {
+      this.context = new AudioContext()
+      void this.context.resume().catch(() => {})
+    } catch {
+      /* Native voice playback still works without a meter. */
+    }
     this.joined = true
     this.announce(true, false)
   }
@@ -87,12 +101,55 @@ export class Voice {
     })
   }
   private detach(id: string) {
+    this.unmeter(id)
     const player = this.incoming.get(id)
     if (player) {
       player.pause()
       player.srcObject = null
       this.incoming.delete(id)
     }
+  }
+  private unmeter(id: string) {
+    const entry = this.meters.get(id)
+    entry?.node.disconnect()
+    entry?.meter.disconnect()
+    this.meters.delete(id)
+  }
+  private meter(id: string, stream: MediaStream) {
+    const ctx = this.context
+    if (!ctx) return
+    try {
+      const node = ctx.createMediaStreamSource(stream)
+      const meter = ctx.createAnalyser()
+      meter.fftSize = this.samples.length
+      node.connect(meter)
+      this.meters.set(id, { node, meter })
+    } catch {
+      /* Fall back to microphone state on unsupported browsers. */
+    }
+  }
+  volume(id: string) {
+    return this.volumes.get(id) ?? 1
+  }
+  setVolume(id: string, value: number) {
+    if (!this.members.has(id) || !Number.isFinite(value)) return
+    const level = Math.max(0, Math.min(1, value))
+    this.volumes.set(id, level)
+    const player = this.incoming.get(id)
+    if (player) player.volume = level
+  }
+  speaking() {
+    if (!this.joined) return false
+    for (const id of [...this.speakers, ...(this.talking ? ['self'] : [])]) {
+      if (!this.volume(id)) continue
+      const meter = this.meters.get(id)?.meter
+      if (!meter || this.context?.state !== 'running') return true
+      meter.getFloatTimeDomainData(this.samples)
+      let sum = 0
+      for (const x of this.samples) sum += x * x
+      if (sum / this.samples.length > 0.00035) this.heard = performance.now() + 480
+    }
+    return performance.now() < this.heard
   }
   remove(id: string) {
     this.members.delete(id)
@@ -122,6 +179,7 @@ export class Voice {
         }
       }
       for (const id of this.members) this.attach(id)
+      this.meter('self', stream)
     } catch {
       if (attempt === this.request)
         this.error = 'Microphone unavailable. Check browser permission or listen only.'
@@ -136,6 +194,7 @@ export class Voice {
     this.sync()
   }
   disable() {
+    this.unmeter('self')
     this.request++
     this.pending = false
     this.talk(false)
@@ -151,6 +210,9 @@ export class Voice {
     if (this.joined) this.announce(false, false)
     this.joined = false
     for (const id of this.incoming.keys()) this.detach(id)
+    void this.context?.close().catch(() => {})
+    this.context = undefined
+    this.heard = 0
     this.error = ''
   }
   close() {
