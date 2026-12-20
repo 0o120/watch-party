@@ -16,6 +16,8 @@ import {
 import { MAX_FRAGMENT, type Info } from './protocol'
 import { detectHdr } from './hdr'
 import { readBytes, type WorkerSource } from './media-source'
+import { aacStream, dolbyCodec } from './aac'
+import { aac } from './quality'
 
 export function mediaSource(file: WorkerSource) {
   const maxCacheSize = 8 * 1024 * 1024
@@ -43,12 +45,12 @@ export async function mp4Hdr(init: ArrayBuffer) {
 
 const MAX_TIME = 30
 const TAIL = 0.5
-const LIMIT = 'MKV keyframe group too large. Use shorter keyframe intervals.'
+const LIMIT = 'Video keyframe group too large. Use shorter keyframe intervals.'
 const EPSILON = 1e-6
 
 export function join(parts: Uint8Array[], max: number) {
   const size = parts.reduce((total, p) => total + p.length, 0)
-  if (!size || size > max) throw new Error('Invalid or oversized MKV fragment.')
+  if (!size || size > max) throw new Error('Invalid or oversized media fragment.')
   const bytes = new Uint8Array(size)
   let offset = 0
   for (const part of parts) {
@@ -67,10 +69,11 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
   const names = new Set<string>()
   const ordered = primary ? [primary, ...tracks.filter((t) => t !== primary)] : tracks
   let fallback
+  let dolby
   for (const track of ordered) {
     const codec = await track.getCodec()
     names.add(codec?.toUpperCase() ?? 'unknown')
-    if (!codec || !supported.includes(codec)) continue
+    if (!codec || !supported.includes(dolbyCodec(codec) ? 'aac' : codec)) continue
     const config = await track.getDecoderConfig()
     if (!config) continue
     // The MSE MIME parameter for MP3 in an MP4 container is an MPEG-4 object type.
@@ -79,40 +82,51 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
     const audio = { track, codec, config, param, sink: new EncodedPacketSink(track) }
     // Prefer a widely supported alternate over platform-specific surround sound.
     if (codec === 'aac' || codec === 'opus') return audio
-    fallback ??= audio
+    if (dolbyCodec(codec)) dolby ??= audio
+    else fallback ??= audio
   }
   if (fallback) return fallback
+  if (dolby) return dolby
   throw new Error(
-    'This browser cannot play the MKV audio (' +
+    'This browser cannot play the audio (' +
       [...names].join(', ') +
       '). Keep the video and convert the audio to AAC locally.',
     { cause: 'unsupported-audio' },
   )
 }
 
-export async function openMatroska(file: WorkerSource, supportedAudio: string[]) {
+export async function openRemux(file: WorkerSource, supportedAudio: string[], mp4: boolean) {
   const input = new Input({
-    formats: [MATROSKA],
+    formats: [mp4 ? MP4 : MATROSKA],
     source: mediaSource(file),
   })
-  const track = await input.getPrimaryVideoTrack()
+  const track = mp4 ? (await input.getVideoTracks())[0] : await input.getPrimaryVideoTrack()
   const codec = await track?.getCodec()
   if (!track || !codec || !['avc', 'hevc', 'av1', 'vp9'].includes(codec))
-    throw new Error('Unsupported MKV video. Try H.264.')
+    throw new Error('Unsupported video. Try H.264.')
   const config = await track.getDecoderConfig()
   const param = await track.getCodecParameterString()
-  if (!config || !param || !/^[\w.]+$/.test(param))
-    throw new Error('Missing MKV video configuration.')
-  const audio = await findAudio(input, supportedAudio)
+  if (!config || !param || !/^[\w.]+$/.test(param)) throw new Error('Missing video configuration.')
+  const audio = await findAudio(input, supportedAudio, mp4)
+  const dolby = audio && dolbyCodec(audio.codec) ? audio.codec : undefined
+  const audioFailure = (error: unknown): never => {
+    if (error instanceof Error && error.cause === 'remote') throw error
+    throw new Error(
+      'Could not convert the ' +
+        dolby?.toUpperCase() +
+        ' track to stereo AAC. Reopen the file or try a copy with AAC audio.',
+      { cause: 'unsupported-audio' },
+    )
+  }
   const video = new EncodedPacketSink(track)
   const first = await video.getFirstKeyPacket()
-  if (!first) throw new Error('The MKV has no readable video keyframe.')
-  // Matroska can start with negative audio preroll or positive video PTS.
-  // Anchor movie time zero to the first decodable picture on both players.
+  if (!first) throw new Error('No readable video keyframe.')
+  // Audio preroll can give the first video frame a positive timestamp.
+  // Anchor remuxed files to that picture for preview and every viewer.
   const origin = first.timestamp
   const duration = ((await input.getDurationFromMetadata()) ?? 0) - origin
   if (!(duration > 0 && duration <= 604800))
-    throw new Error('This MKV needs a valid duration. Remux it locally first.')
+    throw new Error('This file needs a valid duration. Remux it locally first.')
   const stats = await track.computePacketStats(48, { metadataOnly: true })
   const rotation = await track.getRotation()
   const color = await track.getColorSpace()
@@ -124,8 +138,10 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
     height: await track.getDisplayHeight(),
     fps: Number.isFinite(stats.averagePacketRate) ? stats.averagePacketRate : 0,
     mbps: (file.size * 8) / duration / 1e6,
-    mime: 'video/mp4; codecs="' + [param, audio?.param].filter(Boolean).join(', ') + '"',
+    mime:
+      'video/mp4; codecs="' + [param, dolby ? aac : audio?.param].filter(Boolean).join(', ') + '"',
   }
+  let convert: Awaited<ReturnType<typeof aacStream>> | undefined
   let cursor:
     | { generation: number; n: number; key: EncodedPacket | null; audio: EncodedPacket | null }
     | undefined
@@ -138,9 +154,18 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
       // the last audio sample. Keep that tail with the previous group.
       const at = Math.min(t, Math.max(0, duration - TAIL))
       const key = at <= 0 ? first : ((await video.getKeyPacket(at + origin)) ?? first)
-      const sound = audio
-        ? ((await audio.sink.getPacket(key.timestamp)) ?? (await audio.sink.getFirstPacket()))
-        : null
+      await convert?.close()
+      if (!current()) return
+      convert =
+        dolby && audio
+          ? await aacStream(audio.track, origin, Math.max(0, key.timestamp - origin)).catch(
+              audioFailure,
+            )
+          : undefined
+      const sound =
+        audio && !convert
+          ? ((await audio.sink.getPacket(key.timestamp)) ?? (await audio.sink.getFirstPacket()))
+          : null
       cursor = { generation, n: 1, key, audio: sound }
     }
     let key = cursor.key
@@ -171,7 +196,18 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
     const end = key ? Math.min(duration, key.timestamp - origin) : duration
     if (end <= start || end - start > MAX_TIME) throw new Error(LIMIT)
     if (end > t + 30 && start > t) return
-    if (audio) {
+    let audioConfig = audio?.config
+    if (convert) {
+      // Keep the video packets intact, including HDR. Convert only the
+      // selected Dolby audio, using the same timeline as the video.
+      const group = await convert.read(end, end >= duration - EPSILON, current).catch(audioFailure)
+      if (!group || !current()) return
+      audioConfig = group.config
+      for (const packet of group.packets) {
+        account(packet)
+        sounds.push(packet)
+      }
+    } else if (audio) {
       while (sound && sound.timestamp - origin < end - EPSILON) {
         if (!current()) return
         account(sound)
@@ -179,7 +215,7 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
         if (sound.timestamp + sound.duration > start + origin + EPSILON) sounds.push(sound)
         sound = await audio.sink.getNextPacket(sound)
       }
-      if (!sounds.length) throw new Error('The MKV audio track has a gap or ends early.')
+      if (!sounds.length) throw new Error('The audio track has a gap or ends early.')
     }
     if (!current()) return
     // Each output owns at most one keyframe group. Fragmented mode preserves
@@ -199,7 +235,7 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
     })
     const vs = new EncodedVideoPacketSource(codec)
     output.addVideoTrack(vs, { rotation })
-    const as = audio ? new EncodedAudioPacketSource(audio.codec) : undefined
+    const as = audio ? new EncodedAudioPacketSource(convert ? 'aac' : audio.codec) : undefined
     if (as) output.addAudioTrack(as)
     await output.start()
     for (const [i, packet] of packets.entries()) {
@@ -208,11 +244,11 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
         i ? undefined : { decoderConfig: config },
       )
     }
-    if (audio && as)
+    if (audioConfig && as)
       for (const [i, packet] of sounds.entries()) {
         await as.add(
-          packet.clone({ timestamp: Math.max(0, packet.timestamp - origin) }),
-          i ? undefined : { decoderConfig: audio.config },
+          convert ? packet : packet.clone({ timestamp: Math.max(0, packet.timestamp - origin) }),
+          i ? undefined : { decoderConfig: audioConfig },
         )
       }
     await output.finalize()
@@ -221,5 +257,5 @@ export async function openMatroska(file: WorkerSource, supportedAudio: string[])
     cursor = { generation, n: n + 1, key: end >= duration ? null : key, audio: sound }
     return { n, start, end, init: join(init, 1024 * 1024), bytes: join(frames, MAX_FRAGMENT) }
   }
-  return { info, read }
+  return { info, read, dolby }
 }

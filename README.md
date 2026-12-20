@@ -48,7 +48,7 @@ Choose a setting below the preview before pressing Play. Each new file starts on
 
 | Mode | Video sent to viewers |
 | --- | --- |
-| Original quality | Source resolution, frame rate and encoded data |
+| Original quality | Source resolution, frame rate and encoded video |
 | Auto | Up to 720p, starting at up to 2.5 Mbps and adjusting to viewer conditions |
 | 2160p (4K) | Up to 3840 × 2160 at a 15 Mbps target |
 | 1080p | Up to 1920 × 1080 at a 5 Mbps target |
@@ -58,7 +58,7 @@ Choose a setting below the preview before pressing Play. Each new file starts on
 
 The targets apply to video. **Connection details** shows the measured encoded stream rate including audio and packaging. **Stream codecs** identifies the tracks sent to viewers. The line below the host player describes the input file. Selecting a high target on a small file can increase the transfer size.
 
-**Watching with Safari** — If a viewer cannot play the original, select **1080p** or **Auto** and choose **Apply quality**. For HDR video, choose **Convert to SDR** as needed. The room switches to H.264 and AAC-LC without requiring a new invite. The host copies existing AAC-LC audio, converts other supported audio such as Opus to stereo AAC at a 160 kbps target, and leaves silent videos silent. The [software AAC encoder](https://mediabunny.dev/guide/extensions/aac-encoder) loads on demand if native AAC encoding is unavailable. **Original quality** preserves the source codecs.
+**Watching with Safari** — If a viewer cannot play the original, select **1080p** or **Auto** and choose **Apply quality**. For HDR video, choose **Convert to SDR** as needed. The room switches to H.264 and AAC-LC without requiring a new invite. The host copies existing AAC-LC audio, converts other supported audio such as Opus to stereo AAC at a 160 kbps target, and leaves silent videos silent. The [software AAC encoder](https://mediabunny.dev/guide/extensions/aac-encoder) loads on demand if native AAC encoding is unavailable.
 
 For 4K, choose **2160p (4K)** or select **Custom** and set **Max resolution** to 2160p. The host needs to encode UHD in real time and each viewer needs 4K H.264 decoding support. If the source is already a suitable 4K stream, **Original quality** saves encoding work and preserves frame rates above 30 fps.
 
@@ -84,7 +84,9 @@ Use **Picture settings** (the sliders beside volume) to adjust brightness, contr
 
 For the widest compatibility, use an ordinary MP4 or MKV with H.264/AVC and optional AAC-LC audio. Each participant's browser needs to support the video and audio codecs in a fragmented MP4 stream.
 
-In **Original quality**, MKV files are repackaged locally as you watch, preserving the encoded picture and sound. HEVC, VP9, AV1, Opus, FLAC and Dolby audio depend on device and browser support. The app uses one video track and automatically picks a compatible audio track, preferring AAC or Opus. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
+**AC3 and EAC3** — Open an MKV or MP4 as usual. When the selected track is Dolby Digital (AC3) or Dolby Digital Plus (EAC3), the host converts the sound to stereo AAC for private preview and for everyone watching. This also works in **Original quality**, which keeps the encoded video intact. The original file stays unchanged. The host first checks for native decoding and loads the [built-in software decoder](https://mediabunny.dev/guide/extensions/ac3) only when needed. Viewers receive AAC and never need the Dolby decoder.
+
+For MKV files with multiple tracks, the app prefers a playable AAC or Opus track. An unused Dolby track does not trigger conversion. Other supported tracks keep their original audio in **Original quality**. HEVC, VP9, AV1, Opus and FLAC playback depend on device and browser support. Embedded subtitles and manual track switching are unavailable. A duration and regular keyframes are required. An index makes long seeks faster.
 
 If a movie has compatible video but unsupported audio, you can convert just the audio locally with FFmpeg.
 
@@ -137,9 +139,12 @@ npm run fixture -- long
 npm run fixture -- uhd
 npm run fixture:hdr
 npm run fixture:opus
+npm run fixture:dolby
 npm run build
 npm run e2e
 ```
+
+The Dolby fixtures contain a 5.1 center-channel tone in both MKV and MP4. Browser tests verify audio at both ends, private preview, seeking and switching quality, including a host with native audio decoding and encoding disabled.
 
 The Opus fixture uses FFmpeg with libsvtav1 and libopus for 4K HDR video and a center-channel tone in a 5.1 mix. The local Chromium regression test explicitly rejects Opus to exercise recovery, then verifies actual H.264 and AAC playback, sound and seeking. The **Test macOS playback** workflow runs a Chrome host and a WebKit viewer with a temporary loopback TURN relay on the same Mac. It uses `npm run fixture:opus -- --sdr` for a 1080p SDR input with the same audio, so the viewer check can run without host AV1 and HDR support.
 
@@ -147,7 +152,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|automatic audio|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 

@@ -6,6 +6,7 @@ const libraries = [
   'mp4box',
   'mediabunny',
   '@mediabunny/aac-encoder',
+  '@mediabunny/ac3',
   'trystero',
   '@trystero-p2p/core',
   '@trystero-p2p/nostr',
@@ -14,6 +15,7 @@ const libraries = [
 const notices =
   'Mediabunny source (MPL-2.0)\nhttps://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz\n\n' +
   'AAC encoder source and rebuild instructions (MPL-2.0)\nhttps://registry.npmjs.org/@mediabunny/aac-encoder/-/aac-encoder-1.66.8.tgz\n' +
+  'AC-3 decoder source, FFmpeg patch and rebuild instructions (MPL-2.0)\nhttps://registry.npmjs.org/@mediabunny/ac3/-/ac3-1.66.8.tgz\n' +
   'FFmpeg source (LGPL-2.1 or later)\nhttps://github.com/FFmpeg/FFmpeg/archive/60a2818f76dcd1fee3155b1791304af104a0fc1b.tar.gz\n\n' +
   ['COPYING.LGPLv2.1', 'LICENSE.md']
     .map((name) =>
@@ -33,7 +35,11 @@ const assets = readdirSync('dist/assets')
 for (const ext of ['.js', '.css', '.svg', '.woff2', '.webp']) {
   if (!assets.some((name) => name.endsWith(ext))) throw new Error('Missing ' + ext)
 }
-if (!assets.some((name) => name.startsWith('pack.worker-'))) throw new Error('Missing worker')
+if (!assets.some((name) => name.startsWith('media.worker-')))
+  throw new Error('Missing media worker')
+if (!assets.some((name) => name.startsWith('pack.worker-'))) throw new Error('Missing packager')
+if (assets.filter((name) => name.startsWith('mediabunny-ac3-')).length !== 1)
+  throw new Error('Expected a single on-demand Dolby decoder')
 if (!assets.some((name) => name.startsWith('encode.worker-'))) throw new Error('Missing encoder')
 if (!assets.some((name) => name.startsWith('matroska-'))) throw new Error('Missing Matroska module')
 for (const file of readdirSync('dist', { recursive: true })) {

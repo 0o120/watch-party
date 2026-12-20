@@ -1,13 +1,13 @@
 import { createFile, DataStream, MP4BoxBuffer, type Movie, type Sample, type Track } from 'mp4box'
 import { piece, MAX_FRAGMENT, type Info } from './protocol'
-import type { openMatroska } from './matroska'
+import type { openRemux } from './matroska'
 import { detectHdr } from './hdr'
 import { readBytes, type WorkerSource } from './media-source'
 
 const file = createFile(false)
 let source: WorkerSource
 let info: Info
-let mkv: Awaited<ReturnType<typeof openMatroska>> | undefined
+let remux: Awaited<ReturnType<typeof openRemux>> | undefined
 type Run = { samples: Sample[]; offset: number; scale: number }
 let video: Run, audio: Run | undefined
 type Cut = { v: number; a: number; time: number }
@@ -46,20 +46,24 @@ function run(track: Track): Run {
 }
 const pts = (r: Run, i: number) => r.samples[i].cts / r.scale + r.offset
 
+async function startRemux(blob: WorkerSource, audioCodecs: string[], mp4: boolean) {
+  const { openRemux } = await import('./matroska')
+  remux = await openRemux(blob, audioCodecs, mp4)
+  const first = await remux.read(0, -1, 2, () => true)
+  if (!first) throw new Error('No playable video found.')
+  const p = await piece(0, 0, 0, first.init)
+  const preview = await piece(1, first.start, first.end, first.bytes)
+  self.postMessage(
+    { info: remux.info, dolby: remux.dolby, p, preview },
+    { transfer: [p.bytes.buffer, preview.bytes.buffer] },
+  )
+}
+
 async function open(blob: WorkerSource, audioCodecs: string[]) {
   // Detect EBML by its signature. A file picker can supply a blank or incorrect MIME type.
   const header = await readBytes(blob, 0, 4)
-  if (header.length === 4 && new DataView(header.buffer).getUint32(0) === 0x1a45dfa3) {
-    const { openMatroska } = await import('./matroska')
-    mkv = await openMatroska(blob, audioCodecs)
-    info = mkv.info
-    const first = await mkv.read(0, -1, 2, () => true)
-    if (!first) throw new Error('The MKV has no playable video.')
-    const p = await piece(0, 0, 0, first.init)
-    const preview = await piece(1, first.start, first.end, first.bytes)
-    self.postMessage({ info, p, preview }, { transfer: [p.bytes.buffer, preview.bytes.buffer] })
-    return
-  }
+  if (header.length === 4 && new DataView(header.buffer).getUint32(0) === 0x1a45dfa3)
+    return startRemux(blob, audioCodecs, false)
   if (blob instanceof File && /\.mkv$/i.test(blob.name)) fail('Missing or invalid MKV header.')
   source = blob
   let parsed: Movie | undefined
@@ -80,6 +84,8 @@ async function open(blob: WorkerSource, audioCodecs: string[]) {
   const movie = parsed as Movie
   const v = movie.videoTracks[0],
     a = movie.audioTracks[0]
+  if (!movie.isFragmented && v && a && /^(ac-3|ec-3)$/i.test(a.codec))
+    return startRemux(blob, audioCodecs, true)
   if (
     movie.isFragmented ||
     !v ||
@@ -210,8 +216,8 @@ async function pump() {
     while (wanted) {
       const { t, generation, lead } = wanted
       wanted = undefined
-      if (mkv) {
-        const group = await mkv.read(t, generation, lead, () => gen === generation)
+      if (remux) {
+        const group = await remux.read(t, generation, lead, () => gen === generation)
         if (group && gen === generation) {
           const p = await piece(group.n, group.start, group.end, group.bytes)
           if (gen === generation)
@@ -248,7 +254,7 @@ async function pump() {
     busy = false
   }
 }
-self.onmessage = ({ data }) => {
+export function handle({ data }: MessageEvent) {
   if (data.file) {
     void open(data.file, data.audioCodecs).catch(report)
     return

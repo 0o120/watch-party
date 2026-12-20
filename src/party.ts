@@ -120,6 +120,7 @@ export class Party {
   state?: Snapshot
   received = 0
   info?: Info
+  dolby?: 'ac3' | 'eac3'
   mode: Mode = 'idle'
   loading = false
   error = ''
@@ -674,7 +675,7 @@ export class Party {
     this.loading = true
     this.loadingSince = now()
     this.error = ''
-    const w = (this.worker = new Worker(new URL('./pack.worker.ts', import.meta.url), {
+    const w = (this.worker = new Worker(new URL('./media.worker.ts', import.meta.url), {
       type: 'module',
     }))
     w.onerror = () => {
@@ -686,6 +687,7 @@ export class Party {
       data: {
         error?: string
         actionable?: boolean
+        dolby?: 'ac3' | 'eac3'
         info?: Info
         p?: Piece
         preview?: Piece
@@ -706,6 +708,7 @@ export class Party {
           return
         }
         this.info = data.info
+        this.dolby = data.dolby
         const current = data.info
         // A positive MSE probe only says the container and codecs are accepted.
         // Ask the device about this particular resolution and decode rate too.
@@ -1186,6 +1189,7 @@ export class Party {
     this.detach = undefined
     if (this.sourceFile && !(this.sourceFile instanceof File)) this.sourceFile.close()
     this.sourceFile = undefined
+    this.dolby = undefined
     this.quality = original
     this.requestedLead.clear()
     this.media = ''

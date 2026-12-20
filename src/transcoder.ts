@@ -46,7 +46,7 @@ export class Transcoder {
       this.worker.postMessage({ mbps })
       return
     }
-    const w = (this.worker = new Worker(new URL('./encode.worker.ts', import.meta.url), {
+    const w = (this.worker = new Worker(new URL('./media.worker.ts', import.meta.url), {
       type: 'module',
     }))
     const failure = (reason: string) => {

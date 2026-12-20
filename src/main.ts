@@ -482,14 +482,19 @@ function renderQuality(p: Party) {
   const target = p.active ? p.streamInfo! : streamProfile(info, next ?? p.quality)
   const rate = target.mbps + ' Mbps'
   const prefix = target.width + ' × ' + target.height + ' · '
-  const audio = !info.mime.includes(', ')
-    ? 'Video only.'
-    : convertAudio(info.mime)
-      ? 'Audio converted to stereo AAC.'
-      : 'Original AAC audio.'
-  let hint = 'Viewers receive the source video and audio at full quality.'
+  const audio = p.dolby
+    ? p.dolby.toUpperCase() + ' audio converted to stereo AAC.'
+    : !info.mime.includes(', ')
+      ? 'Video only.'
+      : convertAudio(info.mime)
+        ? 'Audio converted to stereo AAC.'
+        : 'Original AAC audio.'
+  let hint = p.dolby
+    ? 'Original video. ' + audio
+    : 'Viewers receive the source video and audio at full quality.'
   if (!canEncode)
     hint =
+      (p.dolby ? audio + ' ' : '') +
       'Original quality is available. Lower bitrates require a browser with WebCodecs encoding support.'
   else if (!next) hint = 'Enter a bitrate from 0.25 to 20 Mbps.'
   else if (p.active && changed)
@@ -808,7 +813,9 @@ function render() {
       (p.remote ? 'Remote · ' : '') +
         [
           info.width + ' × ' + info.height,
-          info.mime.split('"')[1],
+          p.dolby
+            ? info.mime.split('"')[1].split(',')[0] + ', ' + p.dolby.toUpperCase()
+            : info.mime.split('"')[1],
           clock(info.duration),
           info.fps.toFixed(1) + ' fps',
           info.mbps.toFixed(2) + ' Mbps average',

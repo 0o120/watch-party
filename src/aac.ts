@@ -14,6 +14,20 @@ import {
 export const audioError =
   'Could not convert the sound to AAC. Try a file with AAC audio or choose Original if every viewer supports the source.'
 
+export function dolbyCodec(codec: string) {
+  return codec === 'ac3' || codec === 'eac3'
+}
+
+// Probe the selected track, not the file extension or other audio tracks.
+// Each media worker has its own codec registry and lives for one file.
+async function ensureDecoder(track: InputAudioTrack) {
+  if (await track.canDecode()) return
+  const codec = await track.getCodec()
+  if (!codec || !dolbyCodec(codec)) throw new Error(audioError)
+  const { registerAc3Decoder } = await import('@mediabunny/ac3')
+  registerAc3Decoder()
+}
+
 // Mix each sample as it arrives. A long resampling buffer would hold back
 // the first fragment. Keep dialogue from the center channel on both sides.
 function stereo(sample: AudioSample) {
@@ -40,7 +54,7 @@ function stereo(sample: AudioSample) {
 // a new audio encoder every two seconds would introduce gaps from priming.
 // The ADTS sink discards its output. We mux the raw packets into MP4 below.
 export async function aacStream(track: InputAudioTrack, origin: number, base: number) {
-  if (!(await track.canDecode())) throw new Error(audioError)
+  await ensureDecoder(track)
   const sampleRate = await track.getSampleRate()
   const quality = new Quality({ bitrate: 160000 })
   if (!(await canEncodeAudio('aac', { numberOfChannels: 2, sampleRate, quality }))) {
@@ -56,20 +70,21 @@ export async function aacStream(track: InputAudioTrack, origin: number, base: nu
     onEncodedPacket(packet, metadata) {
       if (metadata?.decoderConfig) config = metadata.decoderConfig
       if (packet.timestamp + packet.duration <= base + 1e-6) return
-      if (pending.length >= 256) throw new Error(audioError)
+      // Original video can have keyframe groups up to 30 seconds long.
+      if (pending.length >= 4096) throw new Error(audioError)
       pending.push(packet.timestamp < 0 ? packet.clone({ timestamp: 0 }) : packet)
     },
   })
   output.addAudioTrack(encoder)
   await output.start()
-  // Decode a little before a seek for codecs such as Opus. Worker lifetime
-  // is one playback generation, so a seek releases the old iterator too.
+  // Decode a little before a seek for codecs such as Opus.
   const samples = new AudioSampleSink(track).samples(Math.max(0, base + origin - 0.12))
   let done = false
-  return async (end: number, last: boolean) => {
+  const read = async (end: number, last: boolean, current?: () => boolean) => {
     // Read just past the boundary to account for encoder lookahead. AAC
     // packets straddling a cut belong to the fragment in which they start.
     while (!done && (pending.at(-1)?.timestamp ?? -Infinity) < end - 1e-6) {
+      if (current && !current()) return
       const { value: sample } = await samples.next()
       if (!sample) {
         done = true
@@ -100,4 +115,12 @@ export async function aacStream(track: InputAudioTrack, origin: number, base: nu
     if (!config || !packets.length) throw new Error(audioError)
     return { config, packets }
   }
+  // The preview/packaging worker survives seeks. Release the old decoder
+  // and its read-ahead queue before starting at the new keyframe.
+  const close = async () => {
+    if (done) return
+    done = true
+    await Promise.all([samples.return(), output.cancel()])
+  }
+  return { read, close }
 }

@@ -16,7 +16,7 @@ import { findAudio, join, mediaSource } from './matroska'
 import type { WorkerSource } from './media-source'
 import { MAX_FRAGMENT, piece, type Info } from './protocol'
 import { aac, avcCodec, encoderCodec } from './quality'
-import { aacStream, audioError } from './aac'
+import { aacStream, audioError, dolbyCodec } from './aac'
 import { ToneMapper } from './tone-map'
 
 type Start = {
@@ -96,10 +96,11 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
   const track = isMkv ? await input.getPrimaryVideoTrack() : (await input.getVideoTracks())[0]
   if (!track || !(await track.canDecode()))
     throw new Error('This device cannot decode the source in WebCodecs. Choose Original.')
-  const origin = isMkv
-    ? ((await new EncodedPacketSink(track).getFirstKeyPacket())?.timestamp ?? 0)
-    : 0
   const audio = await findAudio(input, audioCodecs, !isMkv)
+  const origin =
+    isMkv || (audio && dolbyCodec(audio.codec))
+      ? ((await new EncodedPacketSink(track).getFirstKeyPacket())?.timestamp ?? 0)
+      : 0
   const { fps, duration, width, height } = profile
   const base = Math.floor(Math.min(t, Math.max(0, duration - 0.5)) / 2) * 2
   const convert =
@@ -231,9 +232,10 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
       await vs.add(p, i ? undefined : { decoderConfig: videoConfig })
     }
     if (as && convert) {
-      const group = await convert(end, end >= duration - 1e-6).catch(() => {
+      const group = await convert.read(end, end >= duration - 1e-6).catch(() => {
         throw new Error(audioError)
       })
+      if (!group) throw new Error(audioError)
       for (const [i, packet] of group.packets.entries()) {
         outputSize += packet.byteLength
         if (outputSize > MAX_FRAGMENT)
@@ -277,7 +279,7 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
 }
 
 let read: Awaited<ReturnType<typeof open>> | undefined
-self.onmessage = async ({ data }) => {
+export async function handle({ data }: MessageEvent) {
   try {
     if (data.file) read = await open(data)
     if (!read) throw new Error(unsupported)
