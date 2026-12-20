@@ -37,7 +37,7 @@ import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
 import { composer } from './composer'
 import { fullscreenPlayer } from './fullscreen'
-import { connectionHealth, formatBytes } from './diagnostics'
+import { formatBytes, formatPing, recentReport, REPORT_TTL, type Reading } from './diagnostics'
 import { bufferAt, clean, inviteUrl, readInvite } from './protocol'
 import './style.css'
 
@@ -106,7 +106,7 @@ let unread = 0
 let scrolled = false
 let seeking = false
 let renderId = 0
-let peopleKey = ''
+const peopleRows = new Map<string, { li: HTMLElement; status: HTMLElement; ping: HTMLElement }>()
 let closedChat = false
 let copyTimer = 0
 let lastBuffer = 0
@@ -267,7 +267,7 @@ function leave(reason = '', keep = false) {
   messages.replaceChildren()
   $('people').replaceChildren()
   $('metrics').replaceChildren()
-  peopleKey = ''
+  peopleRows.clear()
   risk = lastBuffer = unread = 0
   scrolled = seeking = false
   draft.clear()
@@ -577,20 +577,45 @@ function clock(t: number) {
     pad(s % 60)
   )
 }
-function people(p: Party) {
-  const key = JSON.stringify([...p.people])
-  if (key === peopleKey) return
-  peopleKey = key
+function people(p: Party, mine: Reading) {
   text('count', String(p.people.size))
-  $('people').replaceChildren()
-  for (const [id, user] of [...p.people].sort(
-    ([a], [b]) => Number(b === p.admin) - Number(a === p.admin),
-  )) {
-    const li = tag('li', '')
-    li.append(tag('span', Array.from(user.name)[0].toUpperCase(), 'avatar'), tag('b', user.name))
-    if (id === p.me) li.append(tag('small', 'You'))
-    if (id === p.admin) li.append(tag('small', 'Host', 'badge'))
-    $('people').append(li)
+  for (const [id, row] of peopleRows) {
+    if (p.people.has(id)) continue
+    row.li.remove()
+    peopleRows.delete(id)
+  }
+  const at = performance.now()
+  for (const [id, user] of p.people) {
+    const host = id === p.admin
+    let row = peopleRows.get(id)
+    if (!row) {
+      const li = tag('li', '')
+      const identity = tag('span', '', 'person')
+      const name = tag('b', user.name)
+      name.title = user.name
+      identity.append(name)
+      if (id === p.me) identity.append(tag('small', 'You'))
+      if (host) identity.append(tag('small', 'Host', 'badge'))
+      const status = tag('span', '', 'personHealth')
+      const ping = tag('span', '', 'ping')
+      ping.title = host ? 'Slowest measured round trip to a viewer' : 'Round trip to the host'
+      const avatar = tag('span', Array.from(user.name)[0].toUpperCase(), 'avatar')
+      avatar.setAttribute('aria-hidden', 'true')
+      li.append(avatar, identity, status, ping)
+      if (host) $('people').prepend(li)
+      else $('people').append(li)
+      row = { li, status, ping }
+      peopleRows.set(id, row)
+    }
+    const reading = id === p.me ? mine : recentReport(user.report, at)
+    const state = reading?.label ?? (at - user.joinedAt < REPORT_TTL ? 'Measuring' : 'Unavailable')
+    if (row.status.dataset.state !== state) {
+      row.status.textContent = state
+      row.status.dataset.state = state
+      row.status.setAttribute('aria-label', 'Connection health, ' + state)
+    }
+    const ping = (host ? 'Max ping ' : 'Ping ') + formatPing(reading?.ping ?? null)
+    if (row.ping.textContent !== ping) row.ping.textContent = ping
   }
   text('owner', p.people.get(p.admin)?.name ?? 'Waiting for host')
 }
@@ -598,24 +623,8 @@ function diagnostics(p: Party, buffer: number) {
   const x = p.transfer
   const viewers = p.people.size - Number(p.people.has(p.admin))
   const drift = p.follower.drift
-  const playing =
-    !p.host &&
-    p.mode === 'playing' &&
-    !p.follower.blocked &&
-    !p.error &&
-    !v.seeking &&
-    p.target + 3 < (p.info?.duration ?? 0)
-  const health = connectionHealth({
-    host: p.host,
-    viewers,
-    connected: p.host ? viewers > 0 : !!p.received,
-    timedOut: p.timedOut,
-    reconnecting: !!p.offline || p.peerInterrupted,
-    rtt: p.host ? p.peerRtt : (p.clock.samples.at(-1)?.rtt ?? p.peerRtt),
-    stalled: playing && p.follower.buffering && p.follower.stressed,
-    lowBuffer: playing && risk > 5,
-    retrying: playing && p.retrying,
-  })
+  const health = p.connection
+  people(p, health)
   const badge = $('health')
   if (badge.textContent !== health.label) {
     badge.textContent = health.label
@@ -687,7 +696,6 @@ function diagnostics(p: Party, buffer: number) {
 function render() {
   const p = party
   if (!p?.transfer) return
-  people(p)
   const info = p.loading ? undefined : p.info,
     buffer = bufferAt(v, !p.host && p.follower.buffering ? p.target : v.currentTime)
   const playing = ['playing', 'buffering', 'preparing', 'scheduled'].includes(p.mode)
@@ -776,13 +784,14 @@ function render() {
     risk++
   else if (buffer > 4 || p.mode !== 'playing') risk = 0
   lastBuffer = buffer
+  p.lowBuffer = risk > 5
   const warn =
     p.error ||
     p.notice ||
     p.network ||
     (p.timedOut
       ? 'Check that the host is online and the link is complete. A restrictive network may require TURN.'
-      : risk > 5
+      : p.lowBuffer
         ? 'Buffer is running low. A slower connection or video bitrate peak may interrupt playback.'
         : '')
   show('warning', !!warn)

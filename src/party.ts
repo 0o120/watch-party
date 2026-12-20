@@ -36,10 +36,11 @@ import { compatible, conversion, Follower, Reader, supportedAudio } from './play
 import { Transfer } from './transfer'
 import { original, streamProfile, type AutoRate, type Quality } from './quality'
 import { Transcoder } from './transcoder'
+import { connectionHealth, readReport, recentReport, type Report } from './diagnostics'
 
 const now = () => performance.now()
 const ignore = () => {}
-export type Person = { name: string; assist: boolean }
+export type Person = { name: string; assist: boolean; joinedAt: number; report?: Report }
 export type Line = { name?: string; host?: boolean; mine?: boolean; text: string; time: Date }
 type Callbacks = { chat: (line: Line) => void; redraw: () => void; end: (reason: string) => void }
 export type Options = { name: string; invite?: Invite; assist: boolean; turn?: TurnServerConfig }
@@ -120,13 +121,13 @@ export class Party {
   network = ''
   notice = ''
   path = '—'
-  peerRtt: number | null = null
-  peerInterrupted = false
+  lowBuffer = false
+  private peerRtt: number | null = null
+  private peerInterrupted = false
+  private lastPong?: { at: number; rtt: number }
+  private shared?: Report
   private retriesAtLastSample = 0
   private retryUntil = 0
-  get retrying() {
-    return now() < this.retryUntil
-  }
   down = 0
   up = 0
   target = 0
@@ -194,7 +195,7 @@ export class Party {
     this.me = self.userId
     this.transfer = new Transfer(this.host, this.me, this.admin, this.room)
     this.transfer.assist = this.opts.assist
-    this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist })
+    this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist, joinedAt: now() })
     this.timeline.onReceive(
       ({ userId, byteLength }) => !this.host && userId === this.admin && byteLength < 4096,
     )
@@ -218,7 +219,7 @@ export class Party {
         this.send()
         this.transfer.announce(userId)
       } else if (userId === this.admin) {
-        this.clock.samples = []
+        this.resetClock()
         this.ping()
         this.ask()
       } else this.transfer.advertise()
@@ -339,8 +340,10 @@ export class Party {
       const name = clean(data.name),
         known = this.people.get(user)
       if (known && known.name !== name) return
-      this.people.set(user, { name, assist: data.assist })
-      if (!known) {
+      if (known) known.assist = data.assist
+      else {
+        this.people.set(user, { name, assist: data.assist, joinedAt: now() })
+        this.shared = undefined
         this.event(name + ' joined')
         this.hello(user)
       }
@@ -352,6 +355,14 @@ export class Party {
       return
     }
     const person = this.people.get(user)
+    if (data.type === 'connection') {
+      // Bind each report to the verified sender, never a supplied user ID.
+      const at = now()
+      if (!person || user === this.me || (person.report && at - person.report.at < 500)) return
+      const report = readReport(data, at)
+      if (report) person.report = report
+      return
+    }
     if (
       data.type === 'chat' &&
       person &&
@@ -437,7 +448,11 @@ export class Party {
       num(data.c) &&
       this.pingIds.delete(data.a)
     ) {
-      this.clock.add(data.a, data.b, data.c, now())
+      const at = now()
+      // Clock alignment filters latency spikes. The ping display should still
+      // reflect those round trips, even when they are poor clock samples.
+      if (num(at - data.a, 10000)) this.lastPong = { at, rtt: at - data.a }
+      this.clock.add(data.a, data.b, data.c, at)
     }
   }
   chat(text: string) {
@@ -457,6 +472,11 @@ export class Party {
     })
     return true
   }
+  private resetClock() {
+    this.clock.samples = []
+    this.pingIds.clear()
+    this.lastPong = undefined
+  }
   private ping() {
     this.lastPing = now()
     this.pingIds.add(this.lastPing)
@@ -472,7 +492,7 @@ export class Party {
       this.send()
       return
     }
-    this.clock.samples = []
+    this.resetClock()
     this.ping()
     this.ask()
     this.follow()
@@ -484,7 +504,7 @@ export class Party {
     this.transfer.clear()
     this.reader?.close()
     this.reader = undefined
-    this.clock.samples = []
+    this.resetClock()
     this.event('Host disconnected. Trying to reconnect…')
   }
   get offline() {
@@ -1034,6 +1054,55 @@ export class Party {
       this.ask()
     this.follow()
   }
+  get connection() {
+    const at = now()
+    const viewers = this.people.size - Number(this.people.has(this.admin))
+    const connected = this.host ? viewers > 0 : !!this.received
+    const reconnecting = !!this.offline || this.peerInterrupted
+    let rtt = this.peerRtt
+    if (this.host) {
+      // Match the viewer rows when available. WebRTC stats also work with
+      // older clients and while waiting for the first report.
+      let slowest: number | null = null
+      let measured = 0
+      for (const person of this.people.values()) {
+        const ping = recentReport(person.report, at)?.ping
+        if (ping == null) continue
+        measured++
+        slowest = Math.max(slowest ?? 0, ping)
+      }
+      if (slowest !== null) rtt = measured < viewers ? Math.max(slowest, rtt ?? 0) : slowest
+    } else if (this.lastPong && at - this.lastPong.at < 10000) rtt = this.lastPong.rtt
+    const ping = connected && !reconnecting && num(rtt, 60000) ? Math.round(rtt) : null
+    const playing =
+      !this.host &&
+      this.mode === 'playing' &&
+      !this.follower.blocked &&
+      !this.error &&
+      !this.video.seeking &&
+      this.target + 3 < (this.info?.duration ?? 0)
+    const health = connectionHealth({
+      host: this.host,
+      viewers,
+      connected,
+      timedOut: this.timedOut,
+      reconnecting,
+      rtt: ping,
+      stalled: playing && this.follower.buffering && this.follower.stressed,
+      lowBuffer: playing && this.lowBuffer,
+      retrying: playing && at < this.retryUntil,
+    })
+    return { ...health, ping }
+  }
+  private shareConnection() {
+    if (this.people.size < 2) return
+    const { label, ping } = this.connection
+    const at = now()
+    if (this.shared?.label === label && this.shared.ping === ping && at - this.shared.at < 4000)
+      return
+    this.shared = { label, ping, at }
+    this.msg({ type: 'connection', label, ping })
+  }
   private metrics() {
     const x = this.transfer,
       sample = this.measure
@@ -1059,6 +1128,7 @@ export class Party {
     )
     void this.measureLinks(links, this.measure.at)
     this.ui.redraw()
+    this.shareConnection()
   }
   private async measureLinks(links: RTCPeerConnection[], sample: number) {
     // Inspect only local WebRTC stats. The host summarizes its viewer links;

@@ -18,6 +18,10 @@ The typing bar uses the browser's keyboard bounds when available and the visible
 
 ## Connection health
 
+Open **In the room** above chat to see everyone's health and ping. On a phone, tap the people count beside **Chat**. **Ping** measures the round trip between a viewer and the host. The host's **Max ping** shows the slowest measured viewer link. A host alone sees **Waiting** and a dash.
+
+Each participant shares their health label and rounded ping with the room over WebRTC, including before playback. Readings update automatically. If a browser stops reporting or runs an older version, its row shows **Unavailable** after 12 seconds. The app keeps these readings in memory only.
+
 The badge beside **Connection details** estimates the current connection. Expand the panel to see why. The host sees the slowest measured viewer link. Each viewer sees their link to the host, with local playback conditions included.
 
 - **Good** indicates a measured round trip below 150 ms.

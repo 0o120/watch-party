@@ -866,7 +866,7 @@ summary,
   font-size: 12px;
   font-weight: 750;
 }
-#health::before {
+:is(#health, .personHealth)::before {
   content: '';
   flex: none;
   width: 7px;
@@ -874,15 +874,15 @@ summary,
   background: currentColor;
   border-radius: 50%;
 }
-#health[data-state='Good'] {
+:is(#health, .personHealth)[data-state='Good'] {
   color: #80e2b7;
 }
-#health[data-state='Fair'],
-#health[data-state='Reconnecting'] {
+:is(#health, .personHealth)[data-state='Fair'],
+:is(#health, .personHealth)[data-state='Reconnecting'] {
   color: #f5c779;
 }
-#health[data-state='Poor'],
-#health[data-state='Offline'] {
+:is(#health, .personHealth)[data-state='Poor'],
+:is(#health, .personHealth)[data-state='Offline'] {
   color: var(--soft);
 }
 #details summary svg:last-child {
@@ -987,10 +987,45 @@ dd {
   padding: 0 19px 11px;
   max-height: min(25vh, 230px);
   overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #494852 transparent;
+  overscroll-behavior: contain;
 }
-li {
-  min-height: 42px;
+#people li {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 1px 10px;
+  padding-block: 5px;
   font-size: 14px;
+}
+#people .avatar {
+  grid-row: span 2;
+  width: 33px;
+  height: 33px;
+}
+.person {
+  grid-column: 2 / -1;
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.personHealth,
+.ping {
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.personHealth {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+.ping {
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
 }
 .avatar {
   width: 29px;
@@ -1120,7 +1155,8 @@ li:has(.badge) .avatar,
 .byline b {
   font-weight: 800;
 }
-.byline .badge {
+.byline .badge,
+#people .badge {
   padding: 1px 6px;
 }
 time {
@@ -1488,7 +1524,8 @@ time {
     font-size: 16px;
   }
   #people {
-    max-height: 100px;
+    padding: 0 14px 5px;
+    max-height: 106px;
   }
   #empty {
     top: 30%;

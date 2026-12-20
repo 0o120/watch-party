@@ -1,3 +1,5 @@
+import { integer, record } from './protocol'
+
 const units = ['B', 'KB', 'MB', 'GB']
 const decimal = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 })
 
@@ -14,6 +16,39 @@ export function formatBytes(bytes: number) {
   return decimal.format(value) + ' ' + units[unit]
 }
 
+const states = [
+  'Waiting',
+  'Connecting',
+  'Connected',
+  'Good',
+  'Fair',
+  'Poor',
+  'Reconnecting',
+  'Offline',
+] as const
+
+export type Reading = { label: (typeof states)[number]; ping: number | null }
+export type Report = Reading & { at: number }
+export const REPORT_TTL = 12000
+
+export function formatPing(ping: number | null) {
+  if (ping === null) return '—'
+  return (ping === 0 ? '<1' : String(ping)) + ' ms'
+}
+
+// Accept only a peer's rating and rounded milliseconds. Use our own clock
+// for expiry, regardless of the sender's clock or playback position.
+export function readReport(data: unknown, at: number): Report | undefined {
+  if (!record(data) || !(data.ping === null || integer(data.ping, 60000))) return
+  const label = states.find((state) => state === data.label)
+  if (!label) return
+  return { label, ping: data.ping, at }
+}
+
+export function recentReport(report: Report | undefined, at: number) {
+  if (report && at - report.at < REPORT_TTL) return report
+}
+
 type Signals = {
   host: boolean
   viewers: number
@@ -26,7 +61,7 @@ type Signals = {
   retrying: boolean
 }
 
-export function connectionHealth(s: Signals) {
+export function connectionHealth(s: Signals): { label: Reading['label']; reason: string } {
   if (s.timedOut)
     return { label: 'Offline', reason: 'The host is unreachable. Check the invite or retry.' }
   if (s.reconnecting)

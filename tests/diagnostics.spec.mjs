@@ -8,9 +8,25 @@ test('connection details show health and readable counters with exact byte value
   await run(browser, baseURL, async ({ host, join }) => {
     const { h, link } = await host()
     await expect(h.locator('#health')).toHaveText('Waiting')
+    await expect(h.locator('#people .personHealth')).toHaveText('Waiting')
+    await expect(h.locator('#people .ping')).toHaveText('Max ping —')
     const v = await join(link, 'Em', { touch: true, viewport: { width: 360, height: 780 } })
     await expect(v.locator('#health')).toHaveText(/Good|Fair|Poor/, { timeout: 8000 })
     await expect(h.locator('#health')).toHaveText(/Good|Fair|Poor|Connected/)
+    await v.tap('#roster summary')
+    for (const page of [h, v]) {
+      const list = page.locator('#people')
+      await expect(list.locator('b')).toHaveText(['Jamie', 'Em'])
+      await expect(list.locator('.ping')).toHaveText([/^Max ping <?\d+ ms$/, /^Ping <?\d+ ms$/], {
+        timeout: 10000,
+      })
+      await expect(list.locator('.personHealth')).toHaveText([/Good|Fair|Poor/, /Good|Fair|Poor/])
+      const own = list.locator('li').filter({ hasText: 'You' })
+      await expect(own.locator('.personHealth')).toHaveText(
+        await page.locator('#health').innerText(),
+      )
+    }
+    await v.tap('#roster summary')
     await expect.poll(() => metric(v, 'From host')).toBe('0 B')
     await h.setInputFiles('#file', '.tmp/sync.mp4')
     await h.click('#play')
@@ -46,5 +62,7 @@ test('connection details show health and readable counters with exact byte value
     expect(await number(v, 'From host')).toBeGreaterThan(1000000)
     await v.click('#leave')
     await expect(h.locator('#health')).toHaveText('Waiting')
+    await expect(h.locator('#people li')).toHaveCount(1)
+    await expect(h.locator('#people .ping')).toHaveText('Max ping —')
   })
 })

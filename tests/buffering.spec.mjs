@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test'
 import { existsSync } from 'node:fs'
-import { run, frame, advancing, delay, number, seek } from './browser.mjs'
+import { run, frame, advancing, delay, live, number, seek } from './browser.mjs'
 
 // Preserve the actual data channel and decoding. Add propagation delay to
 // every send in both directions, without reducing available bandwidth.
@@ -11,7 +11,7 @@ const delayed = (context, latency = 45) =>
       const copy = typeof data === 'string' ? data : data.slice(0)
       setTimeout(() => {
         if (this.readyState === 'open') original.call(this, copy)
-      }, ms)
+      }, window.testLatency ?? ms)
     }
     const metrics = (window.playback = { starts: [], waits: 0 })
     document.addEventListener(
@@ -35,6 +35,49 @@ const delayed = (context, latency = 45) =>
       true,
     )
   }, latency)
+
+test('the roster distinguishes viewer pings and recovers when latency changes', async ({
+  browser,
+  baseURL,
+}) => {
+  test.skip(live, 'Local latency simulation')
+  let contexts = 0
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { h, link } = await host()
+      const fast = await join(link, 'Robin', { touch: true, viewport: { width: 320, height: 680 } })
+      await fast.tap('#roster summary')
+      const name = 'AlexandriaHereWithALongNameToday'
+      const slow = await join(link, name)
+      const row = (page, name) => page.locator('#people li').filter({ hasText: name })
+      for (const p of [h, fast, slow]) {
+        await expect(row(p, name).locator('.personHealth')).toHaveText('Poor', { timeout: 10000 })
+        await expect(row(p, 'Robin').locator('.personHealth')).toHaveText('Good')
+        await expect(row(p, 'Jamie').locator('.personHealth')).toHaveText('Poor')
+        const ms = await row(p, name).locator('.ping').innerText()
+        expect(parseInt(ms.split(' ')[1])).toBeGreaterThanOrEqual(350)
+      }
+      await fast.locator('#people').evaluate((el) => (el.scrollTop = el.scrollHeight))
+      const before = await fast.locator('#people').evaluate((el) => el.scrollTop)
+      expect(before).toBeGreaterThan(0)
+      expect(await fast.locator('#people').evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+        true,
+      )
+      await slow.evaluate(() => (window.testLatency = 0))
+      for (const p of [h, fast, slow]) {
+        await expect(row(p, name).locator('.personHealth')).toHaveText('Good', { timeout: 10000 })
+        await expect(row(p, 'Jamie').locator('.personHealth')).toHaveText('Good')
+      }
+      expect(await fast.locator('#people').evaluate((el) => el.scrollTop)).toBe(before)
+      await slow.click('#leave')
+      await expect(row(fast, name)).toHaveCount(0)
+      await expect(row(h, name)).toHaveCount(0)
+    },
+    (context) => (++contexts === 3 ? delayed(context, 400) : undefined),
+  )
+})
 
 test('connection health detects a high-latency host connection before playback', async ({
   browser,
