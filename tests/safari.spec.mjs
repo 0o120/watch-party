@@ -1,10 +1,55 @@
 import { test, expect, webkit } from '@playwright/test'
-import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, readFileSync, unlinkSync } from 'node:fs'
 import { run, advancing, frame, inSync, metric, sound, seek, live } from './browser.mjs'
 
 const mac = process.env.MAC_WEBKIT === '1'
 const sdr = mac || process.env.CHECK_DECODER === '1'
 const fixture = sdr ? '.tmp/opus-sdr.mkv' : '.tmp/opus-hdr.mkv'
+
+// Leave the WebKit player's normal audio route intact. Copy the received
+// AAC to an M4A container without re-encoding, then decode both channels in
+// the viewer using an offline context (CI has no physical audio output).
+async function receivedSound(page) {
+  const state = await page.locator('#film').evaluate((video) => ({
+    enabled: video.audioTracks?.[0]?.enabled,
+    bytes: video.webkitAudioDecodedByteCount,
+    muted: video.muted,
+    volume: video.volume,
+  }))
+  console.log('Viewer audio track', state)
+  if (mac) expect(state.enabled).toBe(true)
+  expect(state.muted).toBe(false)
+  expect(state.volume).toBeGreaterThan(0)
+  const chunks = await page.evaluate(() => window.receivedFragments)
+  expect(chunks.length).toBeGreaterThanOrEqual(2)
+  const path = test.info().outputPath('received.m4a')
+  try {
+    const result = spawnSync(
+      'ffmpeg',
+      ['-loglevel', 'error', '-y', '-i', 'pipe:0', '-map', '0:a:0', '-c:a', 'copy', path],
+      { input: Buffer.concat(chunks) },
+    )
+    expect(result.status, result.stderr?.toString()).toBe(0)
+    const peaks = await page.evaluate(
+      async (bytes) => {
+        const ctx = new OfflineAudioContext(2, 1, 48000)
+        const audio = await ctx.decodeAudioData(bytes.buffer)
+        return Array.from({ length: audio.numberOfChannels }, (_, i) => {
+          let peak = 0
+          for (const value of audio.getChannelData(i)) peak = Math.max(peak, Math.abs(value))
+          return peak
+        })
+      },
+      new Uint8Array(readFileSync(path)),
+    )
+    expect(peaks.length).toBe(2)
+    console.log('Received AAC channel peaks', peaks)
+    return Math.min(...peaks)
+  } finally {
+    if (existsSync(path)) unlinkSync(path)
+  }
+}
 for (const software of [false, true]) {
   test(
     'Safari compatibility with ' +
@@ -72,7 +117,7 @@ for (const software of [false, true]) {
             expect(await v.locator('#film').evaluate((x) => [x.videoWidth, x.videoHeight])).toEqual(
               [1920, 1080],
             )
-            const level = await sound(v)
+            const level = sdr ? await receivedSound(v) : await sound(v)
             expect(level).toBeGreaterThan(0.005)
             await advancing(v, 3.2)
             await inSync([h, v], 0.3)
@@ -93,6 +138,18 @@ for (const software of [false, true]) {
           },
           async (context) => {
             const host = ++count === 1
+            if (sdr && !host) {
+              await context.addInitScript(() => {
+                const append = SourceBuffer.prototype.appendBuffer
+                window.receivedFragments = []
+                SourceBuffer.prototype.appendBuffer = function (data) {
+                  const result = append.call(this, data)
+                  if (window.receivedFragments.length < 3)
+                    window.receivedFragments.push(new Uint8Array(data))
+                  return result
+                }
+              })
+            }
             if (mac) {
               // Report state transitions only. Keep SDPs, candidates, peer
               // addresses and invite fragments out of the workflow logs.
