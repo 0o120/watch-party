@@ -7,6 +7,7 @@ type KeyboardGeometry = EventTarget & {
 
 export function composer(input: HTMLTextAreaElement, send: (text: string) => boolean) {
   const form = input.form!
+  const sendButton = document.getElementById('send')!
   const bar = document.getElementById('typeBar')!
   const slot = document.getElementById('composerSlot')!
   const picker = document.getElementById('picker')!
@@ -15,6 +16,9 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
   const viewport = window.visualViewport
   const keyboard = (navigator as Navigator & { virtualKeyboard?: KeyboardGeometry }).virtualKeyboard
   let changedOverlay = false
+  let usingBounds = false
+  let closeTimer = 0
+  let settleTimer = 0
   let fullHeight = innerHeight
   let width = innerWidth
   let frame = 0
@@ -40,6 +44,27 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
     sizeDraft()
   }
 
+  function cancelClose() {
+    window.clearTimeout(closeTimer)
+    closeTimer = 0
+  }
+
+  function keyboardClosed() {
+    if (!slot.classList.contains('docked')) return
+    undock()
+    // Android Back can dismiss the keyboard without blurring the field.
+    // Briefly allow for a keyboard switch or a transient zero-size frame.
+    closeTimer = window.setTimeout(() => {
+      closeTimer = 0
+      window.cancelAnimationFrame(frame)
+      layout()
+      if (document.activeElement === input && !slot.classList.contains('docked')) {
+        picker.hidden = true
+        input.blur()
+      }
+    }, 160)
+  }
+
   function layout() {
     frame = 0
     const active = document.activeElement === input
@@ -55,16 +80,21 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
     const rect = keyboard?.boundingRect
     const top = viewport?.offsetTop ?? 0
     const visible = viewport?.height ?? innerHeight
-    const keyboardY = rect?.height ? Math.min(rect.top, top + visible) : top + visible
+    // In overlay mode the keyboard and visual viewport can update at
+    // different times. Use one coordinate source for an open keyboard.
+    if (rect?.height && rect.top > 0) usingBounds = true
+    const keyboardY = usingBounds && rect ? rect.top : top + visible
     const space = keyboardY - top
     const narrow = innerWidth <= 760
     const shortened =
       Math.max(fullHeight, innerHeight) - space > 90 &&
       (narrow || navigator.maxTouchPoints > 0 || visible < innerHeight)
-    if (space < 60 || (!rect?.height && !shortened)) {
-      undock()
+    if (usingBounds ? !rect?.height : !shortened) {
+      keyboardClosed()
       return
     }
+    cancelClose()
+    if (space < 60) return
 
     // Keep the original slot in the thread, and move only the live composer.
     // Reparenting the focused field can close the keyboard and reset IME state.
@@ -80,6 +110,7 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
       room.classList.add('typing')
       // Some browsers scroll the whole document before dispatching resize.
       window.scrollTo({ top: originalY, behavior: 'instant' })
+      checkAfterAnimation()
     }
     bar.style.setProperty('--bar-left', left + 'px')
     bar.style.setProperty('--bar-width', barWidth + 'px')
@@ -102,10 +133,16 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
   function schedule() {
     if (!frame) frame = requestAnimationFrame(layout)
   }
-  input.addEventListener('focus', () => {
+  function checkAfterAnimation() {
+    window.clearTimeout(settleTimer)
+    settleTimer = window.setTimeout(schedule, 350)
+  }
+  function begin() {
+    cancelClose()
+    usingBounds = false
     originalY = window.scrollY
     stageHeight = stage.offsetHeight
-    fullHeight = Math.max(fullHeight, innerHeight)
+    fullHeight = innerHeight
     if (keyboard && !keyboard.overlaysContent && navigator.maxTouchPoints > 0) {
       try {
         keyboard.overlaysContent = true
@@ -115,8 +152,19 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
       }
     }
     schedule()
+    checkAfterAnimation()
+  }
+  input.addEventListener('focus', begin)
+  input.addEventListener('pointerdown', () => {
+    // A quick retap may beat the close timer, so no focus event will fire.
+    if (document.activeElement === input && !slot.classList.contains('docked')) begin()
   })
   input.addEventListener('blur', () => {
+    cancelClose()
+    window.clearTimeout(settleTimer)
+    usingBounds = false
+    composing = false
+    lineBreak = false
     if (changedOverlay && keyboard) {
       try {
         keyboard.overlaysContent = false
@@ -181,7 +229,14 @@ export function composer(input: HTMLTextAreaElement, send: (text: string) => boo
   })
   form.onsubmit = (e) => {
     e.preventDefault()
-    if (!composing && send(input.value)) input.value = ''
+    // Mobile suggestions can keep the last word in composition until blur.
+    // An explicit button press sends the text as displayed, including that word.
+    if (composing && e.submitter !== sendButton) return
+    if (send(input.value)) {
+      input.value = ''
+      composing = false
+      lineBreak = false
+    }
     picker.hidden = true
     input.focus({ preventScroll: true })
     sizeDraft()

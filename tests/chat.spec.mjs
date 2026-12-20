@@ -2,6 +2,22 @@ import { test, expect } from '@playwright/test'
 import { run, live, advancing, frame, delay } from './browser.mjs'
 
 const phone = { touch: true, viewport: { width: 392, height: 714 } }
+const overlayKeyboard = (context) =>
+  context.addInitScript(() => {
+    const keyboard = Object.assign(new EventTarget(), {
+      overlaysContent: false,
+      boundingRect: new DOMRect(),
+    })
+    Object.defineProperty(navigator, 'virtualKeyboard', { value: keyboard })
+    window.keyboardAt = (top, visibleHeight = innerHeight) => {
+      // The keyboard and visual viewport can change on different frames.
+      Object.defineProperty(visualViewport, 'height', { value: visibleHeight, configurable: true })
+      keyboard.boundingRect = top
+        ? new DOMRect(0, top, innerWidth, innerHeight - top)
+        : new DOMRect()
+      keyboard.dispatchEvent(new Event('geometrychange'))
+    }
+  })
 async function bounds(page, id) {
   return page.locator('#' + id).evaluate((el) => {
     const box = el.getBoundingClientRect()
@@ -80,6 +96,143 @@ test('phone chat stays stacked and typing stays visible when the viewport shrink
   })
 })
 
+test('phone chat reopens at the keyboard edge without tapping elsewhere', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { h, link } = await host()
+      const v = await join(link, 'Casey', phone)
+      await h.setInputFiles('#file', '.tmp/sync.mp4')
+      await h.click('#play')
+      await advancing(v, 0.3)
+      const input = v.locator('#message')
+      const original = await bounds(v, 'side')
+      await input.tap()
+      await v.evaluate(() => window.keyboardAt(402))
+      await aboveKeyboard(v, 402)
+      await v.keyboard.type('Keep this draft')
+      for (const [y, visible] of [
+        [402, 302],
+        [356, 714],
+        [402, 402],
+      ]) {
+        // Android Back hides the keyboard without firing a textarea blur.
+        await v.evaluate(() => window.keyboardAt(0))
+        await expect(v.locator('#dismissKeyboard')).toBeHidden()
+        await expect(input).not.toBeFocused()
+        expect(await v.evaluate(() => navigator.virtualKeyboard.overlaysContent)).toBe(false)
+        await input.tap()
+        await v.evaluate(([top, height]) => window.keyboardAt(top, height), [y, visible])
+        await aboveKeyboard(v, y)
+        await expect(input).toHaveValue('Keep this draft')
+        await expect.poll(() => bounds(v, 'side')).toEqual(original)
+        await expect
+          .poll(async () => (await bounds(v, 'film'))[4])
+          .toBe((await bounds(v, 'typeBar'))[1])
+      }
+      await v.tap('#send')
+      await expect(h.locator('#messages .line').filter({ hasText: 'Keep this draft' })).toHaveCount(
+        1,
+      )
+      await v.evaluate(() => window.keyboardAt(0))
+      await expect(input).not.toBeFocused()
+      expect(await v.evaluate(() => navigator.virtualKeyboard.overlaysContent)).toBe(false)
+    },
+    overlayKeyboard,
+  )
+})
+
+test('phone chat Send posts the visible draft while the keyboard is still composing', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { h, link } = await host()
+      const v = await join(link, 'River', phone)
+      const input = v.locator('#message')
+      const session = await v.context().newCDPSession(v)
+      await input.tap()
+      await v.evaluate(() => window.keyboardAt(402))
+      await aboveKeyboard(v, 402)
+      await v.keyboard.type('This is ')
+      await session.send('Input.imeSetComposition', {
+        text: 'great',
+        selectionStart: 5,
+        selectionEnd: 5,
+      })
+      await expect(input).toHaveValue('This is great')
+      await v.tap('#send')
+      await expect(input).toHaveValue('', { timeout: 1500 })
+      await expect(h.locator('#messages .line .messageText')).toHaveText(['This is great'])
+      await aboveKeyboard(v, 402)
+      await session.send('Input.imeSetComposition', {
+        text: 'Next',
+        selectionStart: 4,
+        selectionEnd: 4,
+      })
+      await expect(input).toHaveValue('Next')
+      await v.tap('#send')
+      await expect(h.locator('#messages .line .messageText')).toHaveText(['This is great', 'Next'])
+      await aboveKeyboard(v, 402)
+      await session.detach()
+    },
+    overlayKeyboard,
+  )
+})
+
+test('a rapid keyboard reopen cancels pending blur and remeasures after animation', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(
+    browser,
+    baseURL,
+    async ({ host, join }) => {
+      const { link } = await host()
+      const v = await join(link, 'Robin', phone)
+      const input = v.locator('#message')
+      await input.tap()
+      await v.evaluate(() => window.keyboardAt(402))
+      await aboveKeyboard(v, 402)
+      await v.keyboard.type('Still here')
+      // Retap the very next frame, before the OS finishes the close transition.
+      await input.evaluate(async (field) => {
+        window.keyboardAt(0)
+        await new Promise((resolve) => requestAnimationFrame(resolve))
+        field.dispatchEvent(
+          new PointerEvent('pointerdown', { pointerType: 'touch', bubbles: true }),
+        )
+      })
+      await delay(230)
+      await expect(input).toBeFocused()
+      await v.evaluate(() => {
+        window.keyboardAt(302)
+        // Some keyboards finalize their geometry without a final resize event.
+        setTimeout(() => {
+          navigator.virtualKeyboard.boundingRect = new DOMRect(
+            0,
+            402,
+            innerWidth,
+            innerHeight - 402,
+          )
+        }, 100)
+      })
+      await aboveKeyboard(v, 402)
+      await expect(input).toHaveValue('Still here')
+      await v.evaluate(() => window.keyboardAt(0))
+      await expect(input).not.toBeFocused()
+    },
+    overlayKeyboard,
+  )
+})
+
 test('overlay keyboards keep the same draft, selection and message history', async ({
   browser,
   baseURL,
@@ -121,20 +274,7 @@ test('overlay keyboards keep the same draft, selection and message history', asy
       await v.tap('#roster summary')
       await expect(v.locator('#people')).toBeVisible()
     },
-    (context) =>
-      context.addInitScript(() => {
-        const keyboard = Object.assign(new EventTarget(), {
-          overlaysContent: false,
-          boundingRect: new DOMRect(),
-        })
-        Object.defineProperty(navigator, 'virtualKeyboard', { value: keyboard })
-        window.keyboardAt = (top) => {
-          keyboard.boundingRect = top
-            ? new DOMRect(0, top, innerWidth, innerHeight - top)
-            : new DOMRect()
-          keyboard.dispatchEvent(new Event('geometrychange'))
-        }
-      }),
+    overlayKeyboard,
   )
 })
 
@@ -174,7 +314,12 @@ test('visual-only keyboards follow browser panning and mobile Send submits once'
       await expect(v.locator('#message')).toHaveValue('')
       await v.evaluate(() => window.resizeVisibleArea(innerHeight, 0))
       await expect(v.locator('#dismissKeyboard')).toBeHidden()
-      await v.locator('#message').blur()
+      await expect(v.locator('#message')).not.toBeFocused({ timeout: 1200 })
+      await v.tap('#message')
+      await v.evaluate(() => window.resizeVisibleArea(332, 16))
+      await aboveKeyboard(v, 348)
+      await v.evaluate(() => window.resizeVisibleArea(innerHeight, 0))
+      await expect(v.locator('#message')).not.toBeFocused()
       await v.setViewportSize({ width: 844, height: 390 })
       await v.tap('#message')
       await v.evaluate(() => window.resizeVisibleArea(170, 0))
