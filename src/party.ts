@@ -30,7 +30,7 @@ import {
 } from './protocol'
 import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
 import { Transfer } from './transfer'
-import { original, type AutoRate, type Quality } from './quality'
+import { original, streamProfile, type AutoRate, type Quality } from './quality'
 import { Transcoder } from './transcoder'
 
 const now = () => performance.now()
@@ -71,7 +71,10 @@ export class Party {
   private encodingHold = false
   quality = original
   get streamInfo() {
-    return this.encoder?.profile ?? this.info
+    if (this.encoder) return this.encoder.profile
+    return this.host && this.info && this.quality.processing === 'preserve'
+      ? streamProfile(this.info, this.quality)
+      : this.info
   }
   get encodedMbps() {
     return this.encoder?.average ?? 0

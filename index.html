@@ -104,6 +104,25 @@
               disableremoteplayback
               preload="auto"
             ></video>
+            <canvas id="mappedVideo" hidden aria-hidden="true"></canvas>
+            <svg class="filter-defs" width="0" height="0" aria-hidden="true">
+              <defs>
+                <filter
+                  id="shadowCurve"
+                  x="0"
+                  y="0"
+                  width="100%"
+                  height="100%"
+                  color-interpolation-filters="sRGB"
+                >
+                  <feComponentTransfer>
+                    <feFuncR type="table" tableValues="0 1" />
+                    <feFuncG type="table" tableValues="0 1" />
+                    <feFuncB type="table" tableValues="0 1" />
+                  </feComponentTransfer>
+                </filter>
+              </defs>
+            </svg>
             <input
               id="file"
               type="file"
@@ -159,6 +178,16 @@
               <button id="sync" class="quiet" title="Rejoin live position">
                 <i data-lucide="radio"></i>Sync
               </button>
+              <button
+                id="adjust"
+                class="icon"
+                title="Picture settings"
+                aria-label="Picture settings"
+                aria-expanded="false"
+                aria-controls="tuning"
+              >
+                <i data-lucide="sliders-horizontal"></i>
+              </button>
               <button id="sound" class="icon" title="Mute" aria-label="Mute">
                 <i data-lucide="volume-2"></i><i data-lucide="volume-x"></i>
               </button>
@@ -176,6 +205,24 @@
               </button>
             </div>
           </div>
+          <section id="tuning" aria-label="Local picture settings" hidden>
+            <div class="row">
+              <strong>Picture settings</strong
+              ><button id="resetPicture" class="quiet">Reset</button>
+            </div>
+            <p id="localColor"></p>
+            <label for="brightness"
+              >Brightness <output for="brightness" id="brightnessValue">100%</output></label
+            >
+            <input id="brightness" type="range" min="50" max="160" value="100" />
+            <label for="contrast"
+              >Contrast <output for="contrast" id="contrastValue">100%</output></label
+            >
+            <input id="contrast" type="range" min="60" max="150" value="100" />
+            <label for="shadows">Shadows <output for="shadows" id="shadowsValue">0%</output></label>
+            <input id="shadows" type="range" min="-50" max="100" value="0" />
+            <small>Only changes your screen.</small>
+          </section>
         </div>
         <section id="quality" hidden aria-label="Broadcast quality settings">
           <div class="quality-row">
@@ -189,6 +236,14 @@
               <option value="480">480p · 1 Mbps</option>
               <option value="custom">Custom</option>
             </select>
+            <label id="hdrField" hidden
+              >HDR processing
+              <select id="hdrMode" aria-describedby="hdrHint">
+                <option value="auto">Auto</option>
+                <option value="preserve">Preserve HDR</option>
+                <option value="sdr">Convert to SDR</option>
+              </select>
+            </label>
             <div id="customQuality" hidden>
               <label
                 >Max resolution<select id="qualitySize">
@@ -213,6 +268,7 @@
             <button id="applyQuality" class="primary" hidden>Apply quality</button>
           </div>
           <p id="qualityHint" role="status"></p>
+          <p id="hdrHint" hidden></p>
         </section>
         <div class="under">
           <div id="summary" class="row">
@@ -294,6 +350,12 @@
         <p>
           Enter a name, create a room and send friends the invite. Choose a local MP4 or MKV. H.264
           video and AAC audio work best. Press Play to share it. Keep this tab open.
+        </p>
+        <h3>Adjust a dark picture</h3>
+        <p>
+          Use the sliders icon beside volume to adjust brightness, contrast and shadows on your own
+          screen. For HDR movies, the host can choose Convert to SDR to brighten playback for
+          everyone.
         </p>
         <h3>Join from a link</h3>
         <p>

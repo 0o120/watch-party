@@ -1,7 +1,8 @@
 import type { Info } from './protocol'
+import type { Processing } from './hdr'
 export const profiles = { '2160': 15, '1080': 5, '720': 2.5, '480': 1 } as const
 export type ModeName = 'original' | 'auto' | keyof typeof profiles | 'custom'
-export type Quality = { mode: ModeName; height: number; mbps: number }
+export type Quality = { mode: ModeName; height: number; mbps: number; processing?: Processing }
 export const original: Quality = { mode: 'original', height: 0, mbps: 0 }
 
 function isPreset(mode: string): mode is keyof typeof profiles {
@@ -32,7 +33,8 @@ export function quality(mode: string, customHeight = 720, customRate = 2.5): Qua
 }
 
 export function streamProfile(source: Info, choice: Quality): Info {
-  if (choice.mode === 'original') return source
+  if (choice.mode === 'original')
+    return source.hdr && choice.processing === 'preserve' ? { ...source, preserve: true } : source
   const vertical = source.height > source.width
   const long = choice.height === 480 ? 854 : (choice.height * 16) / 9
   const scale = Math.min(
@@ -49,7 +51,8 @@ export function streamProfile(source: Info, choice: Quality): Info {
       ? Math.max(0.25, Math.min(2.5, Math.floor(source.mbps * 85) / 100))
       : choice.mbps
   return {
-    ...source,
+    duration: source.duration,
+    ...(source.hdr ? { mapped: source.hdr } : {}),
     width,
     height,
     fps,

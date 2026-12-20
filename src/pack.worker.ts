@@ -1,6 +1,7 @@
 import { createFile, DataStream, MP4BoxBuffer, type Movie, type Sample, type Track } from 'mp4box'
 import { piece, MAX_FRAGMENT, type Info } from './protocol'
 import type { openMatroska } from './matroska'
+import { detectHdr } from './hdr'
 
 const file = createFile(false)
 let source: File
@@ -114,6 +115,18 @@ async function open(blob: File, audioCodecs: string[]) {
   file.onSegment = () => {}
   const init = file.initializeSegmentation().buffer
   if (init.byteLength > 1024 * 1024) fail('Initialization data is too large.')
+  const color = (
+    video.samples[0].description as {
+      colr?: { transfer_characteristics?: number; colour_primaries?: number }
+    }
+  ).colr
+  const transfer = color?.transfer_characteristics
+  let hdr = detectHdr(transfer, color?.colour_primaries)
+  if (!transfer || transfer === 2) {
+    const { mp4Hdr } = await import('./matroska')
+    hdr = await mp4Hdr(init).catch(() => undefined)
+  }
+  if (hdr) info.hdr = hdr
   const p = await piece(0, 0, 0, new Uint8Array(init))
   self.postMessage({ info, p }, { transfer: [p.bytes.buffer] })
 }

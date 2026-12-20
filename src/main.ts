@@ -2,6 +2,7 @@ import {
   createIcons,
   CircleQuestionMark,
   Settings2,
+  SlidersHorizontal,
   Link2,
   LogOut,
   UserRound,
@@ -32,6 +33,8 @@ import {
 } from 'lucide'
 import { Party, type Line, type Options } from './party'
 import { quality, streamProfile, type Quality } from './quality'
+import { hdrLabel, type Processing } from './hdr'
+import { pictureControls } from './picture'
 import { bufferAt, clean, readInvite } from './protocol'
 import './style.css'
 
@@ -39,6 +42,7 @@ createIcons({
   icons: {
     CircleHelp: CircleQuestionMark,
     Settings2,
+    SlidersHorizontal,
     Link2,
     LogOut,
     UserRound,
@@ -89,6 +93,7 @@ function tag(name: string, content: string, style = '') {
 }
 const v = $<HTMLVideoElement>('film'),
   dlg = $<HTMLDialogElement>('dialog')
+const picture = pictureControls(v)
 const base = location.origin + location.pathname
 let party: Party | undefined
 let joining = false
@@ -242,6 +247,7 @@ function leave(reason = '', keep = false) {
   const old = party
   party = undefined
   old?.close()
+  picture.reset()
   if ('mediaSession' in navigator)
     for (const action of mediaKeys) {
       try {
@@ -342,21 +348,33 @@ stage.ondrop = (e) => {
 }
 $('stop').onclick = () => party?.stop()
 const selector = $<HTMLSelectElement>('qualityMode')
+const hdrMode = $<HTMLSelectElement>('hdrMode')
 const resolution = $<HTMLSelectElement>('qualitySize')
 const bitrate = field('qualityRate')
 const canEncode = typeof VideoEncoder !== 'undefined' && typeof VideoDecoder !== 'undefined'
 for (const option of selector.options) if (option.value !== 'original') option.disabled = !canEncode
+hdrMode.querySelector<HTMLOptionElement>('option[value="sdr"]')!.disabled = !canEncode
 let previousFile: Party['info']
 function selection(): Quality | undefined {
   if (selector.value === 'custom' && !bitrate.validity.valid) return
-  return quality(selector.value, +resolution.value, bitrate.valueAsNumber)
+  const choice = quality(selector.value, +resolution.value, bitrate.valueAsNumber)
+  return party?.info?.hdr ? { ...choice, processing: hdrMode.value as Processing } : choice
 }
-function editQuality() {
+function editQuality(event: Event) {
+  if (event.target === hdrMode) {
+    if (hdrMode.value === 'preserve') selector.value = 'original'
+    if (hdrMode.value === 'sdr' && selector.value === 'original') selector.value = 'auto'
+  } else if (
+    event.target === selector &&
+    ((selector.value === 'original' && hdrMode.value === 'sdr') ||
+      (selector.value !== 'original' && hdrMode.value === 'preserve'))
+  )
+    hdrMode.value = 'auto'
   const next = selection()
   if (party?.host && !party.active && next) party.setQuality(next)
   render()
 }
-selector.onchange = resolution.onchange = bitrate.oninput = editQuality
+selector.onchange = hdrMode.onchange = resolution.onchange = bitrate.oninput = editQuality
 $('applyQuality').onclick = () => {
   const next = selection()
   if (next) party?.setQuality(next)
@@ -367,17 +385,32 @@ function renderQuality(p: Party) {
   if (previousFile !== info) {
     previousFile = info
     selector.value = p.quality.mode
+    hdrMode.value = p.quality.processing ?? 'auto'
     resolution.value = '720'
     bitrate.value = '2.5'
   }
   const custom = selector.value === 'custom'
   show('customQuality', custom)
+  show('hdrField', !!info.hdr)
+  show('hdrHint', !!info.hdr)
+  if (info.hdr) {
+    const note =
+      hdrMode.value === 'preserve'
+        ? 'Original keeps HDR for native playback. Everyone needs a compatible browser and display.'
+        : hdrMode.value === 'sdr'
+          ? 'Everyone sees SDR. Conversion uses a video encoder, so Original switches to Auto quality.'
+          : selector.value === 'original'
+            ? 'Original keeps the HDR stream. SDR screens use local tone mapping.'
+            : 'Viewers receive SDR. Your screen adapts to its HDR capability.'
+    text('hdrHint', hdrLabel(info.hdr) + ' · ' + note)
+  }
   const next = selection()
   const changed =
     next &&
     (next.mode !== p.quality.mode ||
       next.height !== p.quality.height ||
-      next.mbps !== p.quality.mbps)
+      next.mbps !== p.quality.mbps ||
+      (next.processing ?? 'auto') !== (p.quality.processing ?? 'auto'))
   show('applyQuality', p.active && !!changed)
   const invalid = !next
   for (const id of ['play', 'bigPlay']) $<HTMLButtonElement>(id).disabled = invalid && !p.active
@@ -576,6 +609,7 @@ function diagnostics(p: Party, buffer: number) {
     'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
     Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
     'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',
+    'Local picture': p.info ? picture.label : '—',
     Drift: p.host || drift === null ? '—' : (drift > 0 ? '+' : '') + Math.round(drift) + ' ms',
     'Playback rate': v.playbackRate.toFixed(3) + '×',
     Viewers: String(viewers),
@@ -656,6 +690,10 @@ function render() {
   show('stop', p.active)
   show('spec', p.host && !!info)
   show('quality', p.host && !!info)
+  picture.update(
+    p.error ? undefined : info,
+    p.host ? (p.quality.processing ?? 'auto') : info?.preserve ? 'preserve' : 'auto',
+  )
   if (p.host && info) renderQuality(p)
   if (info) {
     text(

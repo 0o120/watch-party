@@ -30,6 +30,20 @@ The optional encoder uses WebCodecs on the host in a dedicated worker. It prefer
 
 In Auto, viewers report buffer, download rate and stalls to the host. Sustained pressure reduces the video target for upcoming fragments. A healthy buffer across the room allows gradual recovery. Changes can take time to reach the screen. If the only viewer has run out of playable data, the host can replace the outgoing queue at the lower bitrate while continuing local playback.
 
+## HDR and picture settings
+
+When Watch Party detects PQ (including HDR10) or HLG in an MP4 or MKV, the host sees **HDR processing** beside **Broadcast quality**. Watch Party checks the transfer function. A 4K resolution or 10-bit video alone does not enable HDR processing.
+
+| HDR processing | What happens |
+| --- | --- |
+| Auto (default) | Original keeps the HDR stream. Screens reporting HDR support use native playback. Other screens apply local tone mapping. With an encoded quality, viewers receive SDR and the host's display still adapts locally. |
+| Preserve HDR | Selects Original quality and uses the browser's native HDR playback on all screens. Each viewer needs compatible decoding and display support. |
+| Convert to SDR | Applies tone mapping on the host and sends an SDR H.264 stream to viewers. Starting from Original selects Auto quality. You can also choose a fixed preset or Custom. |
+
+If a movie looks too dark, try **Convert to SDR** and choose **Apply quality** during a broadcast. The host still needs to decode the source. For example, a 10-bit HEVC file requires a compatible host browser and device. A dedicated WebGL 2 shader converts PQ or HLG to linear light, maps wide-gamut colors into the SDR gamut and compresses highlights. Devices without the required graphics support rely on browser color handling. Results can vary with display settings. Dynamic Dolby Vision and HDR10+ metadata are not interpreted by the shader.
+
+Use **Picture settings** (the sliders beside volume) to adjust brightness, contrast or shadows on your own screen, including in fullscreen. **Reset** restores neutral values. These adjustments stay local and clear when playback is stopped or the room is closed. **Connection details** shows the local picture mode.
+
 ## Compatibility and privacy
 
 For the widest compatibility, use an ordinary MP4 or MKV with H.264/AVC and optional AAC-LC audio. Each participant's browser needs to support the video and audio codecs in a fragmented MP4 stream.
@@ -79,6 +93,7 @@ npm run fixture
 npm run fixture -- silent
 npm run fixture -- long
 npm run fixture -- uhd
+npm run fixture:hdr
 npm run build
 npm run e2e
 ```
@@ -87,11 +102,13 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality|2160p 4K"
+npm run e2e -- --grep "published path|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 
 Push to `master` or manually run **Publish Watch Party** to build from the lockfile and publish only `dist/` via GitHub Pages Actions. The site base is `/watch-party/`. Runtime licenses ship in `third-party.txt`.
+
+The HDR fixture script requires FFmpeg with libx265 and libvpx-vp9. It creates 10-bit PQ and HLG test charts with luminance steps, color patches and audio in `.tmp/`. Browser tests check decoded brightness levels, transfer tags, native preservation, SDR conversion, seeking, and local slider isolation. The HEVC test skips when the browser cannot play HEVC Main 10.
 
 ## Two-network checklist
 

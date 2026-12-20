@@ -1,3 +1,5 @@
+import type { Hdr } from './hdr'
+
 export const BLOCK = 64 * 1024
 // Trystero 0.27 sends actions up to 16 KiB inline, including its header
 // and metadata. Larger actions require a network round trip for permission.
@@ -52,6 +54,16 @@ export type Info = {
   fps: number
   mbps: number
   adaptive?: boolean
+  hdr?: Hdr
+  preserve?: boolean
+  mapped?: Hdr
+}
+function validHdr(value: unknown) {
+  return (
+    record(value) &&
+    (value.transfer === 'pq' || value.transfer === 'hlg') &&
+    (value.primaries === 'bt2020' || value.primaries === 'bt709' || value.primaries === 'p3')
+  )
 }
 export type Meta = { n: number; start: number; end: number; size: number; hashes: string[] }
 export type Piece = { meta: Meta; bytes: Uint8Array<ArrayBuffer> }
@@ -121,6 +133,9 @@ export function validState(s: unknown): s is Snapshot {
     num(i.height, 16384) &&
     num(i.fps, 1000) &&
     (i.adaptive === undefined || typeof i.adaptive === 'boolean') &&
+    (i.hdr === undefined || validHdr(i.hdr)) &&
+    (i.mapped === undefined || (i.hdr === undefined && validHdr(i.mapped))) &&
+    (i.preserve === undefined || (i.preserve === true && i.hdr !== undefined)) &&
     num(i.mbps, 10000)
   )
 }

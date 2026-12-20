@@ -16,6 +16,7 @@ import {
 import { findAudio, join } from './matroska'
 import { MAX_FRAGMENT, piece, type Info } from './protocol'
 import { encoderCodec } from './quality'
+import { ToneMapper } from './tone-map'
 
 type Start = { file: File; profile: Info; t: number; audioCodecs: string[]; software?: boolean }
 const unsupported =
@@ -56,6 +57,7 @@ async function configuration(profile: Info, software = false) {
 function frameFor(
   sample: VideoSample,
   context: OffscreenCanvasRenderingContext2D | null,
+  tone: { renderer: ToneMapper; canvas: OffscreenCanvas } | undefined,
   timestamp: number,
   duration: number,
 ) {
@@ -67,6 +69,10 @@ function frameFor(
   // surface on the fast path for unrotated files and only replace its timing.
   const frame = sample.toVideoFrame()
   try {
+    if (tone) {
+      tone.renderer.draw(frame)
+      return new VideoFrame(tone.canvas, { timestamp, duration })
+    }
     return new VideoFrame(frame, { timestamp, duration })
   } finally {
     frame.close()
@@ -90,10 +96,24 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
   const { fps, duration, width, height } = profile
   const base = Math.floor(Math.min(t, Math.max(0, duration - 0.5)) / 2) * 2
   const sink = new VideoSampleSink(track)
+  const rotation = await track.getRotation(),
+    flip = await track.getFlip()
+  let tone: { renderer: ToneMapper; canvas: OffscreenCanvas } | undefined
+  if (profile.mapped) {
+    try {
+      const canvas = new OffscreenCanvas(width, height)
+      tone = { renderer: new ToneMapper(canvas, profile.mapped, rotation, flip), canvas }
+    } catch {
+      // A color-managed sRGB canvas lets the browser do the conversion when
+      // offscreen WebGL is unavailable. Never feed untouched HDR to AVC.
+    }
+  }
   const context =
-    (await track.getRotation()) || (await track.getFlip())
-      ? new OffscreenCanvas(width, height).getContext('2d', { alpha: false })
+    !tone && (rotation || flip || profile.mapped)
+      ? new OffscreenCanvas(width, height).getContext('2d', { alpha: false, colorSpace: 'srgb' })
       : null
+  if (profile.mapped && !tone && !context)
+    throw new Error('SDR conversion unavailable. Try Original.')
   function* timestamps() {
     for (let i = 0; base + i / fps < duration - 1e-6; i++) {
       // A small offset accommodates millisecond rounding in Matroska.
@@ -149,7 +169,7 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
       try {
         const timestamp = Math.round((base + index / fps) * 1e6)
         const until = Math.round(Math.min(end, base + (index + 1) / fps) * 1e6)
-        const frame = frameFor(sample, context, timestamp, until - timestamp)
+        const frame = frameFor(sample, context, tone, timestamp, until - timestamp)
         try {
           encoder.encode(frame, { keyFrame })
           keyFrame = false
@@ -224,6 +244,7 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
     )
     if (end >= duration - 1e-6) {
       await samples.return()
+      tone?.renderer.close()
       encoder.close()
       input.dispose()
     }

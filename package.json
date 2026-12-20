@@ -30,6 +30,7 @@
     "preview": "vite preview",
     "test": "tsx --test tests/*.test.ts",
     "e2e": "playwright test",
-    "fixture": "node scripts/fixture.mjs"
+    "fixture": "node scripts/fixture.mjs",
+    "fixture:hdr": "node scripts/hdr-fixture.mjs"
   }
 }

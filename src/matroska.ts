@@ -1,16 +1,32 @@
 import {
   BlobSource,
+  BufferSource,
   EncodedAudioPacketSource,
   EncodedPacketSink,
   EncodedVideoPacketSource,
   Input,
   MATROSKA,
+  MP4,
   Mp4OutputFormat,
   NullTarget,
   Output,
   type EncodedPacket,
 } from 'mediabunny'
 import { MAX_FRAGMENT, type Info } from './protocol'
+import { detectHdr } from './hdr'
+
+// The initialization segment contains codec parameter sets. Inspect them
+// when MP4 has no explicit colr box, without loading a second file index.
+export async function mp4Hdr(init: ArrayBuffer) {
+  const input = new Input({ formats: [MP4], source: new BufferSource(init) })
+  try {
+    const track = (await input.getVideoTracks())[0]
+    const color = await track?.getColorSpace()
+    return detectHdr(color?.transfer, color?.primaries)
+  } finally {
+    input.dispose()
+  }
+}
 
 const MAX_TIME = 30
 const TAIL = 0.5
@@ -86,7 +102,10 @@ export async function openMatroska(file: File, supportedAudio: string[]) {
     throw new Error('This MKV needs a valid duration. Remux it locally first.')
   const stats = await track.computePacketStats(48, { metadataOnly: true })
   const rotation = await track.getRotation()
+  const color = await track.getColorSpace()
+  const hdr = detectHdr(color.transfer, color.primaries)
   const info: Info = {
+    ...(hdr ? { hdr } : {}),
     duration,
     width: await track.getDisplayWidth(),
     height: await track.getDisplayHeight(),
