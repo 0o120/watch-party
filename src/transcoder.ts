@@ -1,12 +1,14 @@
 import type { Info, Piece } from './protocol'
 import { AutoRate, streamProfile, type Quality } from './quality'
 import { supportedAudio } from './player'
+import { startWorker, type VideoSource } from './media-source'
 
 type Encoded = { init?: Piece; p: Piece; mbps: number }
 export class Transcoder {
   readonly profile: Info
   readonly auto?: AutoRate
   private worker?: Worker
+  private detach?: () => void
   private pending = 0
   private software = false
   private initialized = false
@@ -14,7 +16,7 @@ export class Transcoder {
   private seconds = 0
 
   constructor(
-    private file: File,
+    private file: VideoSource,
     source: Info,
     quality: Quality,
     private ready: (init: Piece | undefined, fragment: Piece) => void,
@@ -70,8 +72,7 @@ export class Transcoder {
       this.seconds += data.p.meta.end - data.p.meta.start
       this.ready(data.init, data.p)
     }
-    w.postMessage({
-      file: this.file,
+    this.detach = startWorker(w, this.file, {
       profile: this.profile,
       t,
       mbps,
@@ -80,6 +81,8 @@ export class Transcoder {
     })
   }
   close() {
+    this.detach?.()
+    this.detach = undefined
     this.worker?.terminate()
     this.worker = undefined
     this.pending = 0

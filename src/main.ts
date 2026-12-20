@@ -32,6 +32,7 @@ import {
   X,
 } from 'lucide'
 import { Party, type Line, type Options } from './party'
+import { RemoteVideo } from './remote'
 import { quality, streamProfile, type Quality } from './quality'
 import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
@@ -132,6 +133,7 @@ $('help').onclick = () => panel('about', 'How it works')
 $('settings').onclick = () => panel('connection', 'Connection settings')
 dlg.onclose = () => {
   field('manualLink').value = ''
+  resetVideoForm()
 }
 field('turn').oninput = () => field('turn').setCustomValidity('')
 $('turnForm').onsubmit = (e) => {
@@ -331,7 +333,66 @@ function setupMediaSession(p: Party) {
     }
   }
 }
-$('choose').onclick = $('change').onclick = () => field('file').click()
+let checking: AbortController | undefined
+function resetVideoForm() {
+  checking?.abort()
+  checking = undefined
+  field('videoUrl').value = ''
+  field('videoUrl').removeAttribute('aria-invalid')
+  show('urlError', false)
+  setChecking(false)
+}
+function setChecking(busy: boolean) {
+  field('videoUrl').readOnly = busy
+  $<HTMLButtonElement>('loadUrl').disabled = busy
+  button('loadUrl', busy ? 'Checking link…' : 'Preview video')
+}
+function videoForm(change: boolean) {
+  if (!party?.host) return
+  resetVideoForm()
+  show('localChoice', change)
+  panel('videoSource', change ? 'Change video' : 'Open video URL')
+  if (!change) field('videoUrl').focus()
+}
+$('choose').onclick = () => field('file').click()
+$('pasteUrl').onclick = () => videoForm(false)
+$('change').onclick = () => videoForm(true)
+$('browse').onclick = () => {
+  dlg.close()
+  field('file').click()
+}
+$('cancelUrl').onclick = () => dlg.close()
+$('cancelLoad').onclick = () => party?.stop()
+field('videoUrl').oninput = () => {
+  field('videoUrl').removeAttribute('aria-invalid')
+  show('urlError', false)
+}
+$('urlForm').onsubmit = async (e) => {
+  e.preventDefault()
+  const p = party
+  if (!p?.host || checking || !dlg.open) return
+  const attempt = (checking = new AbortController())
+  const input = field('videoUrl')
+  show('urlError', false)
+  setChecking(true)
+  try {
+    const source = await RemoteVideo.open(input.value, attempt.signal)
+    if (checking !== attempt || p !== party || !dlg.open) {
+      source.close()
+      return
+    }
+    dlg.close()
+    p.select(source)
+  } catch (error) {
+    if (checking !== attempt || !dlg.open) return
+    checking = undefined
+    setChecking(false)
+    text('urlError', error instanceof Error ? error.message : 'Could not open this link.')
+    show('urlError')
+    input.setAttribute('aria-invalid', 'true')
+    input.focus()
+  }
+}
 field('file').onchange = () => {
   const file = field('file').files?.[0]
   if (file) party?.select(file)
@@ -433,7 +494,7 @@ function renderQuality(p: Party) {
       prefix +
       rate +
       (p.active ? ' now' : ' initially') +
-      ' · Adjusts to viewer buffering. Your local video stays at full quality.'
+      ' · Adjusts to viewer buffering. Your preview stays at full quality.'
   else if (p.quality.mode !== 'original')
     hint =
       prefix +
@@ -702,10 +763,13 @@ function render() {
   const preview = !!info && !p.active
   const retry = p.timedOut || (!p.host && !!p.error)
   const blocked = !p.host && p.follower.blocked && !!info
-  show('choose', p.host && !p.loading && !info)
+  show('sources', p.host && !p.loading && !info)
+  show('cancelLoad', p.host && p.loading)
   show('waiting', p.loading || (!p.host && (!info || !!p.error || !!p.offline)))
   const wait = p.loading
-    ? 'Reading video…'
+    ? p.remote
+      ? 'Preparing remote video…'
+      : 'Reading video…'
     : p.offline
       ? 'Reconnecting · ' + p.offline + 's'
       : p.error
@@ -732,13 +796,14 @@ function render() {
   if (info) {
     text(
       'spec',
-      [
-        info.width + ' × ' + info.height,
-        info.mime.split('"')[1],
-        clock(info.duration),
-        info.fps.toFixed(1) + ' fps',
-        info.mbps.toFixed(2) + ' Mbps average',
-      ].join('  ·  '),
+      (p.remote ? 'Remote · ' : '') +
+        [
+          info.width + ' × ' + info.height,
+          info.mime.split('"')[1],
+          clock(info.duration),
+          info.fps.toFixed(1) + ' fps',
+          info.mbps.toFixed(2) + ' Mbps average',
+        ].join('  ·  '),
     )
     const status = preview
       ? 'Private preview'

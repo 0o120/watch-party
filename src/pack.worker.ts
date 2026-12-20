@@ -2,9 +2,10 @@ import { createFile, DataStream, MP4BoxBuffer, type Movie, type Sample, type Tra
 import { piece, MAX_FRAGMENT, type Info } from './protocol'
 import type { openMatroska } from './matroska'
 import { detectHdr } from './hdr'
+import { readBytes, type WorkerSource } from './media-source'
 
 const file = createFile(false)
-let source: File
+let source: WorkerSource
 let info: Info
 let mkv: Awaited<ReturnType<typeof openMatroska>> | undefined
 type Run = { samples: Sample[]; offset: number; scale: number }
@@ -20,7 +21,8 @@ const fail = (message: string): never => {
 const report = (error: unknown) =>
   self.postMessage({
     error: error instanceof Error ? error.message : 'Could not parse this file.',
-    audioOnly: error instanceof Error && error.cause === 'unsupported-audio',
+    actionable:
+      error instanceof Error && ['unsupported-audio', 'remote'].includes(String(error.cause)),
   })
 
 function run(track: Track): Run {
@@ -44,9 +46,9 @@ function run(track: Track): Run {
 }
 const pts = (r: Run, i: number) => r.samples[i].cts / r.scale + r.offset
 
-async function open(blob: File, audioCodecs: string[]) {
+async function open(blob: WorkerSource, audioCodecs: string[]) {
   // Detect EBML by its signature. A file picker can supply a blank or incorrect MIME type.
-  const header = new Uint8Array(await blob.slice(0, 4).arrayBuffer())
+  const header = await readBytes(blob, 0, 4)
   if (header.length === 4 && new DataView(header.buffer).getUint32(0) === 0x1a45dfa3) {
     const { openMatroska } = await import('./matroska')
     mkv = await openMatroska(blob, audioCodecs)
@@ -58,7 +60,7 @@ async function open(blob: File, audioCodecs: string[]) {
     self.postMessage({ info, p, preview }, { transfer: [p.bytes.buffer, preview.bytes.buffer] })
     return
   }
-  if (/\.mkv$/i.test(blob.name)) fail('Missing or invalid MKV header.')
+  if (blob instanceof File && /\.mkv$/i.test(blob.name)) fail('Missing or invalid MKV header.')
   source = blob
   let parsed: Movie | undefined
   file.onReady = (m) => {
@@ -68,7 +70,7 @@ async function open(blob: File, audioCodecs: string[]) {
   let pos = 0,
     total = 0
   while (!parsed && pos < blob.size && total < 96 * 1024 * 1024) {
-    const part = await blob.slice(pos, pos + 512 * 1024).arrayBuffer()
+    const part = (await readBytes(blob, pos, pos + 512 * 1024)).buffer
     total += part.byteLength
     const next = file.appendBuffer(MP4BoxBuffer.fromArrayBuffer(part, pos))
     if (!parsed && (!Number.isFinite(next) || next <= pos)) break
@@ -128,6 +130,14 @@ async function open(blob: File, audioCodecs: string[]) {
   }
   if (hdr) info.hdr = hdr
   const p = await piece(0, 0, 0, new Uint8Array(init))
+  if (!(blob instanceof File)) {
+    // Use MSE for the private preview too. Assigning the URL to <video>
+    // would download the source a second time outside our range cache.
+    const preview = await fragment(1, gen)
+    if (!preview) return
+    self.postMessage({ info, p, preview }, { transfer: [p.bytes.buffer, preview.bytes.buffer] })
+    return
+  }
   self.postMessage({ info, p }, { transfer: [p.bytes.buffer] })
 }
 
@@ -181,7 +191,7 @@ async function fragment(n: number, g: number) {
       last = s.offset + s.size
       j++
     }
-    const src = new Uint8Array(await source.slice(first, last).arrayBuffer())
+    const src = await readBytes(source, first, last)
     if (g !== gen) return
     while (i < j) {
       const { sample: s, dest } = frames[i++]

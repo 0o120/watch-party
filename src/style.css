@@ -344,6 +344,44 @@ dialog .primary {
 dialog input {
   margin-bottom: 12px;
 }
+#browse {
+  width: 100%;
+}
+#localChoice .divider {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 13px;
+  margin: 13px 0;
+  color: var(--muted);
+}
+#localChoice .divider::before,
+#localChoice .divider::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--line);
+}
+#urlForm p {
+  margin: 0 0 18px;
+  font-size: 13px;
+}
+#urlForm #urlError {
+  color: var(--soft);
+}
+#urlForm .primary {
+  flex: 1;
+  margin: 0;
+  width: auto;
+}
+#urlForm .row {
+  flex-wrap: wrap;
+}
+#loadUrl span {
+  white-space: nowrap;
+}
+#videoUrl[aria-invalid] {
+  border-color: var(--accent);
+}
 body.watching {
   background: var(--bg);
 }
@@ -473,9 +511,14 @@ video,
   font-weight: 500;
   background: radial-gradient(ellipse at center, #362428 0%, #19171c 60%, #141418);
 }
-.drop:hover {
-  background: #221d23;
-  border-color: var(--accent);
+.drop .row {
+  margin: 10px 0 3px;
+}
+.drop button {
+  font-size: 14px;
+}
+#pasteUrl {
+  color: var(--ink);
 }
 .orb {
   display: grid;
@@ -502,9 +545,6 @@ video,
   font-size: 22px;
   letter-spacing: -0.6px;
   color: var(--ink);
-}
-.drop b {
-  color: var(--soft);
 }
 .drop small {
   margin-top: 4px;
@@ -1496,6 +1536,18 @@ time {
     font-size: 13px;
     padding: 0 6px;
   }
+  .drop .row {
+    gap: 7px;
+    margin: 4px 0 0;
+  }
+  .drop button {
+    font-size: 13px;
+    padding: 0 11px;
+    gap: 6px;
+  }
+  .drop .orb {
+    display: none;
+  }
   .drop strong,
   .center strong {
     font-size: 18px;
@@ -1535,6 +1587,13 @@ time {
   }
 }
 @media (max-width: 480px) {
+  dialog {
+    padding: 22px 18px;
+  }
+  #urlForm button {
+    font-size: 14px;
+    padding: 0 12px;
+  }
   .watching #leave span,
   #volume {
     display: none;

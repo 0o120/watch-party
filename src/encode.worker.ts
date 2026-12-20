@@ -1,5 +1,4 @@
 import {
-  BlobSource,
   Input,
   MATROSKA,
   MP4,
@@ -13,12 +12,19 @@ import {
   Output,
   type VideoSample,
 } from 'mediabunny'
-import { findAudio, join } from './matroska'
+import { findAudio, join, mediaSource } from './matroska'
+import type { WorkerSource } from './media-source'
 import { MAX_FRAGMENT, piece, type Info } from './protocol'
 import { encoderCodec } from './quality'
 import { ToneMapper } from './tone-map'
 
-type Start = { file: File; profile: Info; t: number; audioCodecs: string[]; software?: boolean }
+type Start = {
+  file: WorkerSource
+  profile: Info
+  t: number
+  audioCodecs: string[]
+  software?: boolean
+}
 const unsupported =
   'This browser cannot encode this file as H.264. Choose Original or try another browser.'
 
@@ -83,7 +89,7 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
   const config = await configuration(profile, software)
   const input = new Input({
     formats: [MP4, MATROSKA],
-    source: new BlobSource(file, { maxCacheSize: 8 * 1024 * 1024, useStreamReader: false }),
+    source: mediaSource(file),
   })
   const isMkv = (await input.getFormat()) === MATROSKA
   const track = isMkv ? await input.getPrimaryVideoTrack() : (await input.getVideoTracks())[0]
@@ -264,7 +270,9 @@ self.onmessage = async ({ data }) => {
   } catch (error) {
     self.postMessage({
       error:
-        error instanceof Error && error.message.includes('Original') ? error.message : unsupported,
+        error instanceof Error && (error.message.includes('Original') || error.cause === 'remote')
+          ? error.message
+          : unsupported,
     })
   }
 }

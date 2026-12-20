@@ -10,7 +10,7 @@
     <meta name="referrer" content="no-referrer" />
     <meta
       name="description"
-      content="Create a private room to watch a local video together in sync, with live chat."
+      content="Watch an MP4 or MKV together from a file or direct link, with synchronized playback and live chat."
     />
     <link rel="icon" href="./src/mark.svg" type="image/svg+xml" />
     <title>Watch Party</title>
@@ -129,15 +129,22 @@
               accept="video/mp4,video/x-matroska,video/matroska,.mp4,.m4v,.mkv"
               hidden
             />
-            <button class="drop" id="choose" hidden>
+            <div class="drop" id="sources" hidden>
               <span class="orb"><i data-lucide="file-video"></i></span>
               <strong>Choose a video</strong>
-              <span>Drop an MP4 or MKV here or <b>browse files</b></span>
+              <span>Drop an MP4 or MKV here</span>
+              <div class="row">
+                <button id="choose" class="primary">
+                  <i data-lucide="folder-open"></i>Browse files
+                </button>
+                <button id="pasteUrl"><i data-lucide="link-2"></i>Paste URL</button>
+              </div>
               <small>Only you see the preview until you press Play.</small>
-            </button>
+            </div>
             <div id="waiting" class="center" role="status" hidden>
               <i data-lucide="popcorn"></i><strong id="waitText"></strong
               ><button id="retry" hidden>Retry connection</button>
+              <button id="cancelLoad" hidden>Cancel</button>
             </div>
             <button id="allow" class="primary" hidden><i data-lucide="play"></i>Tap to play</button>
             <button id="bigPlay" class="icon" aria-label="Start playback" hidden>
@@ -367,8 +374,9 @@
       <section id="about" hidden>
         <h3>Host a movie night</h3>
         <p>
-          Enter a name, create a room and send friends the invite. Choose a local MP4 or MKV. H.264
-          video and AAC audio work best. Press Play to share it. Keep this tab open.
+          Enter a name, create a room and send friends the invite. Choose an MP4 or MKV from your
+          device or paste a direct video URL. H.264 video and AAC audio work best. Press Play to
+          share it. Keep this tab open.
         </p>
         <h3>Adjust a dark picture</h3>
         <p>
@@ -391,6 +399,37 @@
       <section id="manual" hidden>
         <p>Copy this link and share it privately.</p>
         <input id="manualLink" aria-label="Invite link" readonly />
+      </section>
+      <section id="videoSource" hidden>
+        <div id="localChoice" hidden>
+          <button id="browse"><i data-lucide="folder-open"></i>Browse files</button>
+          <div class="divider">or</div>
+        </div>
+        <form id="urlForm" autocomplete="off" novalidate>
+          <label for="videoUrl">Direct video URL</label>
+          <input
+            id="videoUrl"
+            type="url"
+            placeholder="https://…/movie.mp4"
+            inputmode="url"
+            autocomplete="off"
+            spellcheck="false"
+            autocapitalize="off"
+            aria-describedby="urlHint urlError"
+            required
+          />
+          <p id="urlHint">
+            Use a direct MP4 or MKV link that allows browser access. Only your browser opens the
+            link. Viewers receive video when you press Play.
+          </p>
+          <p id="urlError" role="alert" hidden></p>
+          <div class="row">
+            <button id="cancelUrl" type="button">Cancel</button>
+            <button id="loadUrl" class="primary">
+              <i data-lucide="play"></i><span>Preview video</span>
+            </button>
+          </div>
+        </form>
       </section>
       <section id="connection" hidden>
         <p>

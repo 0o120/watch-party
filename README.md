@@ -2,7 +2,7 @@
 
 [Open Watch Party](https://0o120.github.io/watch-party/)
 
-**Host** — Enter a name and choose **Create room**. Use **Copy invite** to share the link privately. Drop a local MP4 or MKV on the player. Only you can see the preview. Press **Play** to start broadcasting. Keep the tab open. **Stop broadcast** keeps chat open. **End room** disconnects everyone.
+**Host** — Enter a name and choose **Create room**. Use **Copy invite** to share the link privately. Choose **Browse files**, drop a local video on the player, or choose **Paste URL** to open a remote MP4 or MKV. Only you can see the preview. Press **Play** to start broadcasting. Keep the tab open. **Stop broadcast** keeps chat open. **End room** disconnects everyone.
 
 **Join** — Open the invite, enter your name and choose **Join & watch**. Use **Tap to play** if prompted. You control your own sound and fullscreen. **Sync** returns you to the host's position. Viewers help upload verified video by default. Disable this before joining or under **Connection details** on metered networks.
 
@@ -15,6 +15,16 @@ In fullscreen, the controls fade out after three seconds of playback without int
 Tap the message field to type. When the on-screen keyboard opens, the typing bar follows its top edge and the chat stays in place. On small screens, the video fits above the bar. Either Send button posts your message and closes the keyboard. Tap the down arrow to dismiss it and keep the draft. The people button beside Chat opens the participant list.
 
 The typing bar uses the browser's keyboard bounds when available and the visible viewport otherwise. The input stays mounted to preserve focus, emoji insertion and text selection. A keyboard that reports neither its position nor a change in visible space can still cover a field.
+
+## Remote videos
+
+Choose **Paste URL**, enter a direct HTTPS link to an MP4 or MKV, then choose **Preview video**. **Change video** lets you switch between a local file and a link. You can seek and select broadcast quality before pressing **Play**. Viewers join with the usual room invite.
+
+Only the host fetches the video. The file server receives the host's requests, including any query parameters in a signed link. The app omits cookies and referrers, keeps the URL out of room messages and does not save it. The host needs sufficient bandwidth to download the source and send video to the room. Lowering broadcast quality reduces outgoing traffic.
+
+- The link must return the file itself. Webpages, sign-in prompts, streaming playlists and DRM services are unsupported. A signed URL must stay valid during playback.
+- The file server must allow browser access from `https://0o120.github.io` via CORS. For large videos, it must support [byte ranges](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Range) and provide the total size. If you control the server, [expose](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Access-Control-Expose-Headers) `Content-Range` and `ETag` on partial responses. The app can also read the total size from a whole-file response's headers.
+- The host reads 1 MiB ranges on demand and caches up to 16 of them in memory for preview and encoding. If a server ignores ranges, a file of up to 32 MiB can load in memory before preview. For a larger file on such a server, download it first and choose **Browse files**.
 
 ## Connection health
 
@@ -132,7 +142,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|remote MP4|remote MKV|mobile URL|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 

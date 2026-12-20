@@ -1,6 +1,7 @@
 import {
   BlobSource,
   BufferSource,
+  CustomSource,
   EncodedAudioPacketSource,
   EncodedPacketSink,
   EncodedVideoPacketSource,
@@ -14,6 +15,18 @@ import {
 } from 'mediabunny'
 import { MAX_FRAGMENT, type Info } from './protocol'
 import { detectHdr } from './hdr'
+import { readBytes, type WorkerSource } from './media-source'
+
+export function mediaSource(file: WorkerSource) {
+  const maxCacheSize = 8 * 1024 * 1024
+  if (file instanceof File) return new BlobSource(file, { maxCacheSize, useStreamReader: false })
+  return new CustomSource({
+    getSize: () => file.size,
+    read: (start, end) => readBytes(file, start, end),
+    prefetchProfile: 'fileSystem',
+    maxCacheSize,
+  })
+}
 
 // The initialization segment contains codec parameter sets. Inspect them
 // when MP4 has no explicit colr box, without loading a second file index.
@@ -77,10 +90,10 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
   )
 }
 
-export async function openMatroska(file: File, supportedAudio: string[]) {
+export async function openMatroska(file: WorkerSource, supportedAudio: string[]) {
   const input = new Input({
     formats: [MATROSKA],
-    source: new BlobSource(file, { maxCacheSize: 8 * 1024 * 1024, useStreamReader: false }),
+    source: mediaSource(file),
   })
   const track = await input.getPrimaryVideoTrack()
   const codec = await track?.getCodec()

@@ -36,6 +36,7 @@ import { compatible, conversion, Follower, Reader, supportedAudio } from './play
 import { Transfer } from './transfer'
 import { original, streamProfile, type AutoRate, type Quality } from './quality'
 import { Transcoder } from './transcoder'
+import { startWorker, type VideoSource } from './media-source'
 import { connectionHealth, readReport, recentReport, type Report } from './diagnostics'
 
 const now = () => performance.now()
@@ -66,7 +67,11 @@ export class Party {
   private limits = new Map<string, number[]>()
   private objectUrl = ''
   private worker?: Worker
-  private sourceFile?: File
+  private sourceFile?: VideoSource
+  private detach?: () => void
+  get remote() {
+    return this.sourceFile !== undefined && !(this.sourceFile instanceof File)
+  }
   private encoder?: Transcoder
   private localParts = new Map<number, Piece>()
   private localGen = 0
@@ -659,7 +664,7 @@ export class Party {
     this.transfer.state(s, t, 0)
     skip(this.timeline.send(s))
   }
-  select(file: File) {
+  select(file: VideoSource) {
     if (!this.host || this.closed) return
     this.stop()
     this.sourceFile = file
@@ -677,7 +682,7 @@ export class Party {
     }: {
       data: {
         error?: string
-        audioOnly?: boolean
+        actionable?: boolean
         info?: Info
         p?: Piece
         preview?: Piece
@@ -687,7 +692,7 @@ export class Party {
     }) => {
       if (w !== this.worker) return
       if (data.error) {
-        this.fail(data.audioOnly ? data.error : data.error + ' ' + conversion)
+        this.fail(data.actionable ? data.error : data.error + ' ' + conversion)
         return
       }
       if (data.info && data.p) {
@@ -724,22 +729,22 @@ export class Party {
         if (data.preview) {
           this.preview = data.preview
           this.openLocal(0)
-        } else {
+        } else if (file instanceof File) {
           this.objectUrl = URL.createObjectURL(file)
           this.video.src = this.objectUrl
           this.loading = false
-        }
+        } else this.fail('Could not preview this remote video.')
         this.ui.redraw()
       } else if (data.generation === this.gen && data.p && !this.media && this.reader) {
         this.preview = data.p
       } else if (data.generation === this.localGen && data.p && this.media) {
         if (this.encoder) {
-          // Original MKV fragments go exclusively to the host's local player.
+          // Original fragments go exclusively to the host's local player.
           if (this.reader) this.localParts.set(data.p.meta.n, data.p)
         } else this.publish(data.p)
       }
     }
-    w.postMessage({ file, audioCodecs: supportedAudio() })
+    this.detach = startWorker(w, file, { audioCodecs: supportedAudio() })
     this.ui.redraw()
   }
   private publish(p: Piece) {
@@ -797,8 +802,8 @@ export class Party {
     this.seek(t)
     this.ui.redraw()
   }
-  // MKV hosts use the same fragmented stream as guests, even when the
-  // browser cannot open a Matroska URL. Preview never enters Transfer.
+  // MKV and remote hosts play the original fragments locally.
+  // The private preview never enters Transfer.
   private openLocal(t: number) {
     this.reader?.close()
     this.pendingStart = t
@@ -820,7 +825,7 @@ export class Party {
         ignore,
       )
     } else if (this.media && this.encoder) {
-      // Keep at most a few seconds of the original MKV for local playback.
+      // Keep at most a few seconds of the original for local playback.
       for (const [n, part] of this.localParts) {
         if (n && part.meta.end < this.position - 2) this.localParts.delete(n)
       }
@@ -954,7 +959,11 @@ export class Party {
     const time = now()
     this.feedLocal()
     if ((this.loading || this.pendingStart !== undefined) && time - this.loadingSince > 20000) {
-      this.fail('Video preparation timed out. ' + conversion)
+      this.fail(
+        this.remote
+          ? 'Remote video timed out. Check the link or choose a local copy.'
+          : 'Video preparation timed out. ' + conversion,
+      )
       return
     }
     if (time - this.lastSend >= 960) this.send()
@@ -1170,6 +1179,9 @@ export class Party {
   }
   stop() {
     this.cancelEncoding()
+    this.detach?.()
+    this.detach = undefined
+    if (this.sourceFile && !(this.sourceFile instanceof File)) this.sourceFile.close()
     this.sourceFile = undefined
     this.quality = original
     this.requestedLead.clear()
