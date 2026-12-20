@@ -13,6 +13,7 @@ export default defineConfig({
     headless: true,
     launchOptions: {
       args: [
+        ...(process.env.MAC_WEBKIT ? ['--allow-loopback-in-peer-connection'] : []),
         '--disable-background-timer-throttling',
         '--disable-renderer-backgrounding',
         '--disable-backgrounding-occluded-windows',

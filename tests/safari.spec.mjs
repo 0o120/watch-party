@@ -87,6 +87,27 @@ for (const software of [false, true]) {
           },
           async (context) => {
             const host = ++count === 1
+            if (mac) {
+              // Report state transitions only. Keep SDPs, candidates, peer
+              // addresses and invite fragments out of the workflow logs.
+              context.on('page', (page) =>
+                page.on('console', (m) => {
+                  if (/^RTC (new|connecting|connected|disconnected|failed|closed)$/.test(m.text()))
+                    console.log(host ? 'Host' : 'Viewer', m.text())
+                }),
+              )
+              await context.addInitScript(() => {
+                const Peer = window.RTCPeerConnection
+                window.RTCPeerConnection = class extends Peer {
+                  constructor(config) {
+                    super(config)
+                    const log = () => console.log('RTC ' + this.connectionState)
+                    this.addEventListener('connectionstatechange', log)
+                    log()
+                  }
+                }
+              })
+            }
             if (host && software) {
               await context.route('**/assets/encode.worker-*.js', async (route) => {
                 const response = await route.fetch()
