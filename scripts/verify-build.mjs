@@ -35,8 +35,8 @@ for (const file of readdirSync('dist', { recursive: true })) {
   )
     throw new Error('Unexpected output file')
   if (
-    name.endsWith('.js') &&
-    /WATCH_PARTY_SYNC_TEST|routeWebSocket|tests\/probe|localhost:5173|#v=1&room=[0-9a-f]{32}/.test(
+    /\.(js|html|css)$/.test(name) &&
+    /WATCH_PARTY_SYNC_TEST|routeWebSocket|tests\/probe|localhost:5173|#v=1&room=[0-9a-f]{32}|#[A-Za-z0-9]{22}[A-Za-z0-9_-]{22}/.test(
       readFileSync('dist/' + file, 'utf8'),
     )
   )

@@ -64,6 +64,40 @@ test('published path, direct invite, chat, preview, video and sound', async ({
   })
 })
 
+test('compact invite works via clipboard and paste after recreating a room', async ({
+  browser,
+  baseURL,
+}) => {
+  await run(browser, baseURL, async ({ host, enter, open }) => {
+    const { h, link: first } = await host()
+    await h.click('#leave')
+    await h.click('#end')
+    await enter(h, 'Jamie')
+    // Exercise the normal copy path without writing a real system clipboard.
+    await h.evaluate(() => {
+      Object.defineProperty(navigator, 'clipboard', {
+        value: { writeText: async (value) => (window.copied = value) },
+      })
+    })
+    await h.click('#copy')
+    await expect(h.locator('#copy')).toContainText('Copied!')
+    const link = await h.evaluate(() => window.copied)
+    expect(link.startsWith(baseURL + '#')).toBe(true)
+    expect(link.length).toBe(first.length)
+    expect(link.slice(-44, -22) !== first.slice(-44, -22)).toBe(true)
+    expect(link.slice(-22) !== first.slice(-22)).toBe(true)
+    const v = await open()
+    await v.click('#join')
+    await v.fill('#link', link)
+    await enter(v, 'Taylor')
+    expect(v.url() === link).toBe(true)
+    await expect(v.locator('#owner')).toHaveText('Jamie', { timeout: live ? 35000 : 14000 })
+    await v.fill('#message', 'Found the new room')
+    await v.press('#message', 'Enter')
+    await expect(h.locator('#messages')).toContainText('Found the new room')
+  })
+})
+
 test.describe('local production build', () => {
   test.skip(live, 'Synthetic live smoke test only')
   test('real three-player distribution and 60 seconds of independent drift samples', async ({
@@ -236,7 +270,8 @@ test.describe('local production build', () => {
   test('wrong secret, isolation and invalid paste', async ({ browser, baseURL }) => {
     await run(browser, baseURL, async ({ host, open, enter }) => {
       const { h, link } = await host()
-      const wrong = await open(link.slice(0, -1) + (link.endsWith('0') ? '1' : '0'))
+      const wrong = await open(link.slice(0, -1) + (link.endsWith('A') ? 'Q' : 'A'))
+      await expect(wrong.locator('#start')).toContainText('Join & watch')
       await enter(wrong, 'Wrong key')
       const other = await open()
       await other.click('#join')

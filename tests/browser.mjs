@@ -109,7 +109,7 @@ export async function run(browser, base, task, setup) {
     })
     await p.addInitScript(() => {
       // Force the manual copy path so no invite reaches the OS clipboard.
-      Object.defineProperty(navigator, 'clipboard', { value: undefined })
+      Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
     })
     if (options.block)
       await p.addInitScript(() => {
@@ -141,7 +141,9 @@ export async function run(browser, base, task, setup) {
     await enter(h, 'Jamie')
     await h.click('#copy')
     const link = await h.inputValue('#manualLink')
-    expect(link.startsWith(base + '#v=1&room=')).toBe(true)
+    expect(link.startsWith(base + '#')).toBe(true)
+    expect(/^[a-zA-Z0-9]{22}[a-zA-Z0-9_-]{22}$/.test(link.slice(base.length + 1))).toBe(true)
+    if (base === 'https://0o120.github.io/watch-party/') expect(link.length).toBe(81)
     await h.keyboard.press('Escape')
     return { h, link }
   }
@@ -150,6 +152,7 @@ export async function run(browser, base, task, setup) {
     if (options.refresh) await p.reload()
     await expect(p.locator('#start')).toContainText('Join & watch')
     await enter(p, name)
+    expect(p.url() === link).toBe(true)
     await expect(p.locator('#owner')).toHaveText('Jamie', { timeout: live ? 35000 : 14000 })
     return p
   }

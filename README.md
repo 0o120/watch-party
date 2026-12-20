@@ -82,7 +82,13 @@ Fragmented MP4 input, encrypted media, complex edits, keyframes more than 30 sec
 ffmpeg -i input.mkv -map 0:v:0 -map 0:a:0? -c:v libx264 -pix_fmt yuv420p -force_key_frames "expr:gte(t,n_forced*2)" -c:a aac -profile:a aac_low -movflags +faststart output.mp4
 ```
 
-Anyone with the invite can join and save delivered bytes. Participants may see one another's network addresses. Never publish an invite. The fragment contains a random room identifier, the host's public identity binding and a separate invitation secret. Closing or refreshing the host tab retires the room. Trystero's ephemeral identity warning is intentional. No host keys, chat transcripts or movies are persisted by the app.
+## Invite links and privacy
+
+**Copy invite** creates an 81-character link on [the hosted site](https://0o120.github.io/watch-party/). Each new room gets a fresh host identity, even in the same tab. Its 22-character public ID identifies the room and lets Trystero verify the host. A separate random 128-bit secret takes 22 more characters in Base64URL. Both stay after the `#`, so GitHub Pages never receives them in the page request. No link shortener or lookup service is involved.
+
+Longer links from earlier versions still work while the original host keeps the room open. Closing or refreshing the host tab retires the room. Refresh older tabs before creating a new room or pasting a short invite.
+
+Anyone with the invite can join and save delivered bytes. Participants may see one another's network addresses. Never publish an invite. The app keeps the host's private signing key in memory and does not store chat transcripts or movies.
 
 GitHub Pages serves static assets. [Trystero](https://github.com/dmotz/trystero) uses public Nostr relays for encrypted discovery, STUN for connection establishment and WebRTC for room traffic. Relays can see network and discovery metadata. Public relays and direct peer connections can fail. Try another network or supply your own temporary TURN server address, username and credential in **Connection settings** before creating or joining. These settings stay in page memory. TURN can relay encrypted traffic. No relay credentials are shipped.
 
@@ -122,7 +128,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|phone chat|connection details|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|compact invite|phone chat|connection details|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 

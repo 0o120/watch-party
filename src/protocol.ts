@@ -16,7 +16,27 @@ export const token = () =>
   ).join('')
 const id = /^[0-9a-f]{32}$/
 
-export function readInvite(input: string, base: string) {
+export type Invite = { room: string; admin: string; key: string }
+
+// Trystero verifies the identity after "~". Each host creates a new identity
+// per room, so the public ID doubles as the unique discovery address.
+const roomFor = (admin: string) => 'wp2~' + admin
+
+export function createInvite(admin: string): Invite {
+  if (!uid.test(admin)) throw new Error('Invalid host identity')
+  const bytes = crypto.getRandomValues(new Uint8Array(16))
+  const key = btoa(String.fromCharCode(...bytes))
+    .replaceAll('+', '-')
+    .replaceAll('/', '_')
+    .slice(0, -2) // Strip the two padding characters from a 128-bit key.
+  return { room: roomFor(admin), admin, key }
+}
+
+export function inviteUrl(base: string, { room, admin, key }: Invite) {
+  return base + '#' + (room === roomFor(admin) ? admin + key : 'v=1&room=' + room + '&key=' + key)
+}
+
+export function readInvite(input: string, base: string): Invite | undefined {
   try {
     const url = new URL(input.trim())
     const site = new URL(base)
@@ -28,7 +48,16 @@ export function readInvite(input: string, base: string) {
       url.password
     )
       return
-    const parts = new URLSearchParams(url.hash.slice(1))
+    const fragment = url.hash.slice(1)
+    if (fragment.length === 44) {
+      const admin = fragment.slice(0, 22)
+      const key = fragment.slice(22)
+      // The last Base64URL character encodes only two bits for 16 bytes.
+      if (!uid.test(admin) || !/^[A-Za-z0-9_-]{21}[AQgw]$/.test(key)) return
+      return { room: roomFor(admin), admin, key }
+    }
+    // Rooms started by earlier versions still use a separate random room ID.
+    const parts = new URLSearchParams(fragment)
     const room = parts.get('room'),
       key = parts.get('key')
     if (

@@ -12,6 +12,8 @@ import {
   validState,
   newer,
   token,
+  createInvite,
+  inviteUrl,
   readInvite,
   clean,
   BLOCK,
@@ -54,12 +56,49 @@ const meta = {
   size: BLOCK + 12,
   hashes: ['a'.repeat(64), 'b'.repeat(64)],
 }
-test('invite scope, version, secret and verified host suffix', () => {
+test('compact invites keep the full host ID and 128-bit secret in 81 characters on Pages', () => {
+  const base = 'https://0o120.github.io/watch-party/'
+  const admin = 'Aa0Bb1Cc2Dd3Ee4Ff5Gg6Z'
+  const invite = createInvite(admin)
+  const url = inviteUrl(base, invite)
+  assert.equal(url.length, 81)
+  assert.ok(url.startsWith(base + '#' + admin))
+  assert.equal(invite.room, 'wp2~' + admin)
+  assert.equal(Buffer.from(invite.key, 'base64url').length, 16)
+  assert.equal(Buffer.from(invite.key, 'base64url').toString('base64url'), invite.key)
+  assert.notEqual(createInvite(admin).key, invite.key)
+  assert.deepEqual(readInvite(' ' + url + ' ', base), invite)
+  assert.throws(() => createInvite(admin.slice(1)))
+  for (const last of 'AQgw') {
+    const key = '-_'.repeat(10) + 'a' + last
+    const parsed = readInvite(base + '#' + admin + key, base)
+    assert.deepEqual(parsed, { ...invite, key })
+    assert.equal(inviteUrl(base, parsed), base + '#' + admin + key)
+  }
+  for (const bad of [
+    url.slice(0, -1),
+    url + 'A',
+    url.slice(0, -1) + 'B',
+    url.replace(admin, '-' + admin.slice(1)),
+    url.slice(0, -2) + '+A',
+    url.replace('#', '?secret=s#'),
+    url.replace('0o120', 'other'),
+    url.replace('https:', 'http:'),
+    url.replace('watch-party', 'wrong'),
+    url.replace('https://', 'https://user:pass@'),
+    url + '&key=x',
+  ]) {
+    assert.equal(readInvite(bad, base), undefined)
+  }
+})
+
+test('legacy invite scope, version, secret and verified host suffix', () => {
   const base = 'https://example.test/watch-party/'
   const room = token() + '~' + 'A'.repeat(22)
   const key = token()
   const url = base + '#v=1&room=' + room + '&key=' + key
   assert.deepEqual(readInvite(url, base), { room, key, admin: 'A'.repeat(22) })
+  assert.equal(inviteUrl(base, { room, key, admin: 'A'.repeat(22) }), url)
   for (const bad of [
     url.replace('v=1', 'v=0'),
     url.replace('~', '-'),

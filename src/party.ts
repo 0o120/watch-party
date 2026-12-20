@@ -1,4 +1,5 @@
 import {
+  createUserIdentity,
   joinRoom,
   roles,
   getRelaySockets,
@@ -6,13 +7,16 @@ import {
   type JsonValue,
   type MessageAction,
   type TurnServerConfig,
+  type UserIdentity,
 } from 'trystero'
 import {
   bufferAt,
   bufferPlan,
   Clock,
   clean,
+  createInvite,
   GRACE,
+  inviteUrl,
   MAX_CACHE,
   MAX_FRAGMENT,
   newer,
@@ -23,10 +27,10 @@ import {
   token,
   validState,
   type Info,
+  type Invite,
   type Mode,
   type Piece,
   type Snapshot,
-  type readInvite,
 } from './protocol'
 import { compatible, conversion, Follower, Reader, supportedAudio } from './player'
 import { Transfer } from './transfer'
@@ -38,25 +42,23 @@ const ignore = () => {}
 export type Person = { name: string; assist: boolean }
 export type Line = { name?: string; host?: boolean; mine?: boolean; text: string; time: Date }
 type Callbacks = { chat: (line: Line) => void; redraw: () => void; end: (reason: string) => void }
-type Invite = NonNullable<ReturnType<typeof readInvite>>
 export type Options = { name: string; invite?: Invite; assist: boolean; turn?: TurnServerConfig }
 const skip = (task: Promise<void>) => void task.catch(ignore)
 
 export class Party {
   readonly host: boolean
-  readonly room: Room
+  private room!: Room
   readonly people = new Map<string, Person>()
   readonly clock = new Clock()
   readonly follower: Follower
   readonly started = now()
   readonly session = token()
-  readonly key: string
   me = ''
   admin = ''
   link = ''
   transfer!: Transfer
-  private control: MessageAction<JsonValue>
-  private timeline: MessageAction<JsonValue>
+  private control!: MessageAction<JsonValue>
+  private timeline!: MessageAction<JsonValue>
   private timers: number[] = []
   private events = new AbortController()
   private seen = new Set<string>()
@@ -136,18 +138,28 @@ export class Party {
     private ui: Callbacks,
   ) {
     this.host = !opts.invite
-    this.admin = opts.invite?.admin ?? ''
-    this.key = opts.invite?.key ?? token()
     this.follower = new Follower(video)
+  }
+  async open() {
+    // The default ephemeral identity is reused within a tab. Give each new
+    // room its own host identity, including when the same tab hosts again.
+    let invite = this.opts.invite
+    let identity: UserIdentity | 'none' = 'none'
+    if (!invite) {
+      identity = await createUserIdentity()
+      if (this.closed) return
+      invite = createInvite(identity.userId)
+    }
+    this.admin = invite.admin
     this.room = joinRoom(
       {
         appId: 'io.github.0o120.watch-party.v1',
-        use: [roles(this.host ? { selfAsAdmin: true } : {})],
-        password: this.key,
-        identity: 'none',
+        use: [roles()],
+        password: invite.key,
+        identity,
         maxUsers: 24,
         maxReceiveBytes: 1024 * 1024,
-        turnConfig: opts.turn ? [opts.turn] : undefined,
+        turnConfig: this.opts.turn ? [this.opts.turn] : undefined,
         relayConfig: {
           urls: [
             'wss://relay.snort.social',
@@ -159,7 +171,7 @@ export class Party {
           warnOnRelayFailure: false,
         },
       },
-      opts.invite?.room ?? token(),
+      invite.room,
     )
     this.room.onError((e) => {
       if (e.code === 'peer-connect-failed')
@@ -172,18 +184,14 @@ export class Party {
     })
     this.timeline = this.room.makeAction<JsonValue>('wp1-state', { roles: 'admin' })
     this.control = this.room.makeAction<JsonValue>('wp1-control')
-  }
-  async open() {
     const self = await this.room.getSelf()
     if (this.closed) return
-    this.me = self.userId
     if (this.host) {
-      if (!self.isAdmin || !self.roomId.endsWith('~' + this.me))
+      if (!self.isAdmin || self.userId !== invite.admin || self.roomId !== invite.room)
         throw new Error('Could not verify the room owner.')
-      this.admin = this.me
-      this.link =
-        location.origin + location.pathname + '#v=1&room=' + self.roomId + '&key=' + this.key
+      this.link = inviteUrl(location.origin + location.pathname, invite)
     }
+    this.me = self.userId
     this.transfer = new Transfer(this.host, this.me, this.admin, this.room)
     this.transfer.assist = this.opts.assist
     this.people.set(this.me, { name: this.opts.name, assist: this.opts.assist })
@@ -1135,6 +1143,6 @@ export class Party {
     this.people.clear()
     this.seen.clear()
     this.limits.clear()
-    window.setTimeout(() => skip(this.room.leave()), this.host ? 180 : 0)
+    if (this.room) window.setTimeout(() => skip(this.room.leave()), this.host ? 180 : 0)
   }
 }

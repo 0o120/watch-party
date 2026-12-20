@@ -38,7 +38,7 @@ import { pictureControls } from './picture'
 import { composer } from './composer'
 import { fullscreenPlayer } from './fullscreen'
 import { connectionHealth, formatBytes } from './diagnostics'
-import { bufferAt, clean, readInvite } from './protocol'
+import { bufferAt, clean, inviteUrl, readInvite } from './protocol'
 import './style.css'
 
 createIcons({
@@ -195,7 +195,7 @@ $('entry').onsubmit = (e) => {
       home(true, 'Paste the complete invite from this Watch Party site.')
       return
     }
-    history.replaceState(null, '', base + '#v=1&room=' + invite.room + '&key=' + invite.key)
+    history.replaceState(null, '', inviteUrl(base, invite))
   }
   void open({ name, invite, assist: field('assist').checked, turn: turnConfig })
 }
