@@ -87,7 +87,7 @@ export async function run(browser, base, task, setup) {
     errors = [],
     assets = new Set()
   const open = async (url = base, options = {}) => {
-    const c = await browser.newContext({
+    const c = await (options.browser ?? browser).newContext({
       viewport: options.viewport ?? { width: 1280, height: 800 },
       hasTouch: options.touch ?? false,
     })

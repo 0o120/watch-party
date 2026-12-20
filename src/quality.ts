@@ -4,6 +4,24 @@ export const profiles = { '2160': 15, '1080': 5, '720': 2.5, '480': 1 } as const
 export type ModeName = 'original' | 'auto' | keyof typeof profiles | 'custom'
 export type Quality = { mode: ModeName; height: number; mbps: number; processing?: Processing }
 export const original: Quality = { mode: 'original', height: 0, mbps: 0 }
+export const aac = 'mp4a.40.2'
+
+// Encoded broadcasts use the same audio format that the viewer is told
+// to expect. Avoid a second lossy encode when the source is already AAC-LC.
+export function convertAudio(mime: string) {
+  return mime.includes(', ') && !mime.endsWith(', ' + aac + '"')
+}
+
+// Hardware may return a different AVC profile/level than requested.
+// Bytes 1..3 of the AVCDecoderConfigurationRecord describe the actual stream.
+export function avcCodec(description: AllowSharedBufferSource | undefined) {
+  if (!description || description.byteLength < 4) return
+  const bytes = ArrayBuffer.isView(description)
+    ? new Uint8Array(description.buffer, description.byteOffset, 4)
+    : new Uint8Array(description, 0, 4)
+  if (bytes[0] !== 1) return
+  return 'avc1.' + Array.from(bytes.subarray(1), (v) => v.toString(16).padStart(2, '0')).join('')
+}
 
 function isPreset(mode: string): mode is keyof typeof profiles {
   return Object.hasOwn(profiles, mode)
@@ -57,7 +75,11 @@ export function streamProfile(source: Info, choice: Quality): Info {
     height,
     fps,
     mbps,
-    mime: source.mime.replace(/codecs="[^,"]+/, 'codecs="' + encoderCodec(width, height)),
+    mime:
+      'video/mp4; codecs="' +
+      encoderCodec(width, height) +
+      (source.mime.includes(', ') ? ', ' + aac : '') +
+      '"',
   }
 }
 

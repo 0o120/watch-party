@@ -1,0 +1,98 @@
+import { test, expect, webkit } from '@playwright/test'
+import { existsSync } from 'node:fs'
+import { run, advancing, frame, inSync, metric, sound, seek, live } from './browser.mjs'
+
+const mac = process.env.MAC_WEBKIT === '1'
+for (const software of [false, true]) {
+  test(
+    'Safari compatibility with HDR and Opus via ' + (software ? 'software' : 'default') + ' AAC',
+    async ({ browser, baseURL }) => {
+      test.skip(!existsSync('.tmp/opus-hdr.mkv'), 'Run npm run fixture:opus first')
+      test.skip(software && (live || mac), 'Local encoder fallback test')
+      const viewer = mac ? await webkit.launch() : undefined
+      let count = 0
+      try {
+        await run(
+          browser,
+          baseURL,
+          async ({ host, join }) => {
+            const { h, link } = await host()
+            const v = await join(link, 'Lee', { browser: viewer })
+            await h.setInputFiles('#file', '.tmp/opus-hdr.mkv')
+            await expect(h.locator('#spec')).toContainText(', opus', { timeout: 14000 })
+            await expect(h.locator('#hdrHint')).toContainText('PQ')
+            if (!mac) {
+              // An unsupported original should explain the problem. A change in
+              // broadcast quality must recover the existing room without a reload.
+              await h.click('#play')
+              await expect(v.locator('#warning')).toContainText('audio (opus)', { timeout: 12000 })
+              await expect(v.locator('#warning')).toContainText('1080p')
+            }
+            await h.selectOption('#qualityMode', '1080')
+            await h.selectOption('#hdrMode', 'sdr')
+            await h.click(mac ? '#play' : '#applyQuality')
+            await expect(h.locator('#qualityHint')).toContainText('stereo AAC')
+            await expect
+              .poll(() => metric(v, 'Stream codecs'), { timeout: 20000 })
+              .toMatch(/^avc1\.[\da-f]{6}, mp4a\.40\.2$/i)
+            await expect(v.locator('#warning')).not.toContainText('cannot play')
+            if (mac) {
+              await expect
+                .poll(
+                  async () => (await v.locator('#allow').isVisible()) || !(await frame(v)).paused,
+                  { timeout: 20000 },
+                )
+                .toBe(true)
+              if (await v.locator('#allow').isVisible()) await v.click('#allow')
+            }
+            await advancing(v, 0.4)
+            await expect(v.locator('#localColor')).toContainText('SDR by host')
+            expect(await v.locator('#film').evaluate((x) => [x.videoWidth, x.videoHeight])).toEqual(
+              [1920, 1080],
+            )
+            const level = await sound(v)
+            expect(level).toBeGreaterThan(0.005)
+            await advancing(v, 3.2)
+            await inSync([h, v], 0.3)
+            const codecs = await metric(v, 'Stream codecs')
+            console.log(
+              'Viewer',
+              mac ? 'macOS WebKit' : 'Opus restricted',
+              codecs,
+              'center tone peak',
+              level,
+            )
+            await seek(h, 11)
+            await advancing(v, 11.5)
+            await inSync([h, v], 0.3)
+            expect(await metric(v, 'Stream codecs')).toMatch(/mp4a\.40\.2/)
+            await h.click('#stop')
+            await expect(v.locator('#waiting')).toBeVisible()
+          },
+          async (context) => {
+            const host = ++count === 1
+            if (host && software) {
+              await context.route('**/assets/encode.worker-*.js', async (route) => {
+                const response = await route.fetch()
+                await route.fulfill({
+                  response,
+                  body:
+                    'Object.defineProperty(globalThis,"AudioEncoder",{value:undefined});\n' +
+                    (await response.text()),
+                })
+              })
+            }
+            if (!host && !mac) {
+              await context.addInitScript(() => {
+                const check = MediaSource.isTypeSupported.bind(MediaSource)
+                MediaSource.isTypeSupported = (mime) => !/opus/i.test(mime) && check(mime)
+              })
+            }
+          },
+        )
+      } finally {
+        await viewer?.close()
+      }
+    },
+  )
+}

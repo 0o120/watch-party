@@ -56,7 +56,9 @@ Choose a setting below the preview before pressing Play. Each new file starts on
 | 480p | Up to 854 × 480 at a 1 Mbps target |
 | Custom | Choose a resolution limit up to 2160p and 0.25–20 Mbps |
 
-The targets apply to video. The original audio adds to the total. **Connection details** shows the measured encoded stream rate including audio and packaging. Selecting a high target on a small file can increase the transfer size.
+The targets apply to video. **Connection details** shows the measured encoded stream rate including audio and packaging. **Stream codecs** identifies the tracks sent to viewers. The line below the host player describes the input file. Selecting a high target on a small file can increase the transfer size.
+
+**Watching with Safari** — If a viewer cannot play the original, select **1080p** or **Auto** and choose **Apply quality**. For HDR video, choose **Convert to SDR** as needed. The room switches to H.264 and AAC-LC without requiring a new invite. The host copies existing AAC-LC audio, converts other supported audio such as Opus to stereo AAC at a 160 kbps target, and leaves silent videos silent. The [software AAC encoder](https://mediabunny.dev/guide/extensions/aac-encoder) loads on demand if native AAC encoding is unavailable. **Original quality** preserves the source codecs.
 
 For 4K, choose **2160p (4K)** or select **Custom** and set **Max resolution** to 2160p. The host needs to encode UHD in real time and each viewer needs 4K H.264 decoding support. If the source is already a suitable 4K stream, **Original quality** saves encoding work and preserves frame rates above 30 fps.
 
@@ -134,9 +136,12 @@ npm run fixture -- silent
 npm run fixture -- long
 npm run fixture -- uhd
 npm run fixture:hdr
+npm run fixture:opus
 npm run build
 npm run e2e
 ```
+
+The Opus fixture uses FFmpeg with libsvtav1 and libopus for 4K HDR video and a center-channel tone in a 5.1 mix. Use `npm run fixture:opus -- --avc` for a smaller 1080p source. The **Test macOS playback** workflow runs a Chrome host and a WebKit viewer on macOS. The local Chromium regression test explicitly rejects Opus to exercise recovery, then verifies actual H.264 and AAC playback, sound and seeking.
 
 The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip when their optional files are absent. The local suite uses a supplied MP4 sync clip if present. Set `STEADY_MKV=1` to run the 60-second drift measurement with the generated MKV. Browser tests use separate Playwright contexts, a test-only Nostr adapter and actual WebRTC, video decoding and audio analysis. Fault injection uses a development-only entry point. Set `BROWSER_CHANNEL=msedge` to use installed Edge. For the deployed smoke tests with public signaling and only generated media, run in PowerShell
 

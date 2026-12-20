@@ -2,7 +2,9 @@ import { defineConfig } from 'vite'
 export default defineConfig({
   base: '/watch-party/',
   publicDir: false,
-  optimizeDeps: { include: ['mediabunny'] },
+  // Discover worker-only imports before the first encode to avoid a dev
+  // server reload while a room is already playing.
+  optimizeDeps: { include: ['mediabunny', '@mediabunny/aac-encoder'] },
   worker: { format: 'es' },
   build: { assetsInlineLimit: 0 },
 })

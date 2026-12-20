@@ -2,14 +2,14 @@ import { adjust, bufferAt, MAX_LAG, resumePoint, type Info, type Meta } from './
 
 export const conversion =
   'Convert locally to MP4 with H.264 video, two-second keyframes and AAC-LC audio.'
-function mediaSource() {
-  return (
-    window.MediaSource ??
-    (window as unknown as { ManagedMediaSource?: typeof MediaSource }).ManagedMediaSource
+function mediaSources() {
+  const { ManagedMediaSource } = window as Window & { ManagedMediaSource?: typeof MediaSource }
+  return [window.MediaSource, ManagedMediaSource].filter(
+    (ms): ms is typeof MediaSource => typeof ms?.isTypeSupported === 'function',
   )
 }
 export function supportedAudio() {
-  const ms = mediaSource()
+  const sources = mediaSources()
   const params = {
     aac: 'mp4a.40.2',
     opus: 'opus',
@@ -19,17 +19,39 @@ export function supportedAudio() {
     eac3: 'ec-3',
   }
   return Object.entries(params)
-    .filter(([, codec]) => ms?.isTypeSupported('audio/mp4; codecs="' + codec + '"'))
+    .filter(([, codec]) =>
+      sources.some((ms) => ms.isTypeSupported('audio/mp4; codecs="' + codec + '"')),
+    )
     .map(([name]) => name)
 }
-export function compatible(info: Info) {
-  const ms = mediaSource()
-  if (!ms || !ms.isTypeSupported(info.mime))
+export function compatible(info: Info, viewer = false) {
+  const sources = mediaSources()
+  if (!sources.length)
     throw new Error(
-      'This browser cannot stream these codecs. Try a current Chrome, Edge or Safari browser. ' +
-        conversion,
+      'Media Source playback is unavailable. Update your browser and operating system, then rejoin.',
     )
-  return ms
+  // Probe the complete combination on each API. Pass the successful MIME
+  // string unchanged to addSourceBuffer, including codec-list spacing.
+  for (const Media of sources) {
+    for (const mime of new Set([info.mime, info.mime.replace(', ', ',')])) {
+      if (Media.isTypeSupported(mime)) return { Media, mime }
+    }
+  }
+  const [video, audio] = info.mime.split('"')[1].split(', ')
+  const rejected = []
+  if (!sources.some((ms) => ms.isTypeSupported('video/mp4; codecs="' + video + '"')))
+    rejected.push('video (' + video + ')')
+  if (audio && !sources.some((ms) => ms.isTypeSupported('audio/mp4; codecs="' + audio + '"')))
+    rejected.push('audio (' + audio + ')')
+  const reason = rejected.length
+    ? rejected.join(' and ')
+    : 'codec combination (' + [video, audio].filter(Boolean).join(', ') + ')'
+  const fix = !viewer
+    ? conversion
+    : video.startsWith('avc1.') && (!audio || audio === 'mp4a.40.2')
+      ? 'Ask the host to try 720p, or update your browser and operating system.'
+      : 'Ask the host to apply Auto or 1080p for H.264 video and AAC audio.'
+  throw new Error('This browser cannot play the stream’s ' + reason + '. ' + fix)
 }
 
 function wait(target: EventTarget, event: string, signal: AbortSignal) {
@@ -60,6 +82,7 @@ function wait(target: EventTarget, event: string, signal: AbortSignal) {
 export class Reader {
   private abort = new AbortController()
   private ms: MediaSource
+  private mime: string
   private url: string
   private source?: SourceBuffer
   private working = false
@@ -77,12 +100,13 @@ export class Reader {
     private info: Info,
     private error: (why: string) => void,
   ) {
-    const Media = compatible(info)
+    const { Media, mime } = compatible(info, true)
+    this.mime = mime
+    video.disableRemotePlayback = true
     this.ms = new Media()
     this.url = URL.createObjectURL(this.ms)
     this.opened = wait(this.ms, 'sourceopen', this.abort.signal)
     void this.opened.catch(() => {})
-    video.disableRemotePlayback = true
     video.src = this.url
   }
   close() {
@@ -161,7 +185,7 @@ export class Reader {
     try {
       await this.opened
       if (!this.source) {
-        this.source = this.ms.addSourceBuffer(this.info.mime)
+        this.source = this.ms.addSourceBuffer(this.mime)
         this.ms.duration = this.info.duration
       }
       const focus =

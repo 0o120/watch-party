@@ -1,0 +1,29 @@
+name: Test macOS playback
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  viewer:
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npx playwright install webkit
+      - run: command -v ffmpeg || brew install ffmpeg
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+      - run: npm run fixture:opus -- --avc
+      - run: npm run build
+      - run: npm run e2e -- tests/safari.spec.mjs --grep "default AAC"
+        env:
+          MAC_WEBKIT: '1'

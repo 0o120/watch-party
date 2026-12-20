@@ -15,7 +15,8 @@ import {
 import { findAudio, join, mediaSource } from './matroska'
 import type { WorkerSource } from './media-source'
 import { MAX_FRAGMENT, piece, type Info } from './protocol'
-import { encoderCodec } from './quality'
+import { aac, avcCodec, encoderCodec } from './quality'
+import { aacStream, audioError } from './aac'
 import { ToneMapper } from './tone-map'
 
 type Start = {
@@ -101,6 +102,12 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
   const audio = await findAudio(input, audioCodecs, !isMkv)
   const { fps, duration, width, height } = profile
   const base = Math.floor(Math.min(t, Math.max(0, duration - 0.5)) / 2) * 2
+  const convert =
+    audio && audio.param !== aac
+      ? await aacStream(audio.track, origin, base).catch(() => {
+          throw new Error(audioError)
+        })
+      : undefined
   const sink = new VideoSampleSink(track)
   const rotation = await track.getRotation(),
     flip = await track.getFlip()
@@ -127,9 +134,10 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
     }
   }
   const samples = sink.samplesAtTimestamps(timestamps())
-  let sound = audio
-    ? ((await audio.sink.getPacket(base + origin)) ?? (await audio.sink.getFirstPacket()))
-    : null
+  let sound =
+    audio && !convert
+      ? ((await audio.sink.getPacket(base + origin)) ?? (await audio.sink.getFirstPacket()))
+      : null
   let videoConfig: VideoDecoderConfig | undefined
   let failed: Error | undefined
   const encoded: EncodedPacket[] = []
@@ -216,13 +224,23 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
     })
     const vs = new EncodedVideoPacketSource('avc')
     output.addVideoTrack(vs, { frameRate: fps })
-    const as = audio ? new EncodedAudioPacketSource(audio.codec) : undefined
+    const as = audio ? new EncodedAudioPacketSource(convert ? 'aac' : audio.codec) : undefined
     if (as) output.addAudioTrack(as)
     await output.start()
     for (const [i, p] of encoded.entries()) {
       await vs.add(p, i ? undefined : { decoderConfig: videoConfig })
     }
-    if (as && audio) {
+    if (as && convert) {
+      const group = await convert(end, end >= duration - 1e-6).catch(() => {
+        throw new Error(audioError)
+      })
+      for (const [i, packet] of group.packets.entries()) {
+        outputSize += packet.byteLength
+        if (outputSize > MAX_FRAGMENT)
+          throw new Error('The encoded group is too large. Choose a lower bitrate.')
+        await as.add(packet, i ? undefined : { decoderConfig: group.config })
+      }
+    } else if (as && audio) {
       let count = 0
       while (sound && sound.timestamp - origin < end - 1e-6) {
         if (sound.timestamp + sound.duration > origin + start + 1e-6) {
@@ -254,7 +272,7 @@ async function open({ file, profile, t, audioCodecs, software }: Start) {
       encoder.close()
       input.dispose()
     }
-    return { p, init, mbps }
+    return { p, init, mbps, codec: init ? avcCodec(videoConfig.description) : undefined }
   }
 }
 

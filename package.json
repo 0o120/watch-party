@@ -5,6 +5,7 @@
   "private": true,
   "dependencies": {
     "@fontsource-variable/manrope": "5.3.2",
+    "@mediabunny/aac-encoder": "1.66.8",
     "lucide": "1.94.0",
     "mediabunny": "1.66.8",
     "mp4box": "2.6.0",
@@ -31,6 +32,7 @@
     "test": "tsx --test tests/*.test.ts",
     "e2e": "playwright test",
     "fixture": "node scripts/fixture.mjs",
+    "fixture:opus": "node scripts/opus-fixture.mjs",
     "fixture:hdr": "node scripts/hdr-fixture.mjs"
   }
 }

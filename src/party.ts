@@ -554,12 +554,15 @@ export class Party {
       this.retryUntil = 0
       this.retriesAtLastSample = this.transfer.retries
       this.lastHealth = 0
-      if (s.info) {
-        try {
-          this.reader = new Reader(this.video, s.info, (m) => this.fail(m))
-        } catch (e) {
-          this.fail(e instanceof Error ? e.message : conversion)
-        }
+    }
+    // The first encoded fragment confirms the encoder's actual AVC level.
+    // Don't reject the requested profile before the bytes are available.
+    if (s.info && s.last && !this.reader && !this.generationError) {
+      this.info = s.info
+      try {
+        this.reader = new Reader(this.video, s.info, (m) => this.fail(m))
+      } catch (e) {
+        this.fail(e instanceof Error ? e.message : conversion)
       }
     }
     if (this.info && s.info?.adaptive) this.info.mbps = s.info.mbps

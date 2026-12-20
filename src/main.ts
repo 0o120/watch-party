@@ -33,7 +33,7 @@ import {
 } from 'lucide'
 import { Party, type Line, type Options } from './party'
 import { RemoteVideo } from './remote'
-import { quality, streamProfile, type Quality } from './quality'
+import { convertAudio, quality, streamProfile, type Quality } from './quality'
 import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
 import { composer } from './composer'
@@ -482,6 +482,11 @@ function renderQuality(p: Party) {
   const target = p.active ? p.streamInfo! : streamProfile(info, next ?? p.quality)
   const rate = target.mbps + ' Mbps'
   const prefix = target.width + ' × ' + target.height + ' · '
+  const audio = !info.mime.includes(', ')
+    ? 'Video only.'
+    : convertAudio(info.mime)
+      ? 'Audio converted to stereo AAC.'
+      : 'Original AAC audio.'
   let hint = 'Viewers receive the source video and audio at full quality.'
   if (!canEncode)
     hint =
@@ -494,12 +499,15 @@ function renderQuality(p: Party) {
       prefix +
       rate +
       (p.active ? ' now' : ' initially') +
-      ' · Adjusts to viewer buffering. Your preview stays at full quality.'
+      ' · Adjusts to viewer buffering. ' +
+      audio
   else if (p.quality.mode !== 'original')
     hint =
       prefix +
       rate +
-      ' video target, plus original audio. ' +
+      ' video target. ' +
+      audio +
+      ' ' +
       (target.mbps >= info.mbps
         ? 'This may use more bandwidth than Original.'
         : 'You keep full quality.')
@@ -710,6 +718,7 @@ function diagnostics(p: Party, buffer: number) {
   const measures: Record<string, string | number> = {
     'Stream resolution':
       p.active && p.streamInfo ? p.streamInfo.width + ' × ' + p.streamInfo.height : '—',
+    'Stream codecs': p.active && p.streamInfo ? p.streamInfo.mime.split('"')[1] : '—',
     'Encoded stream': p.host && p.encodedMbps ? p.encodedMbps.toFixed(2) + ' Mbps' : '—',
     Buffer: p.active ? buffer.toFixed(1) + ' s' : '—',
     'Start buffer': !p.host && p.active ? p.startGoal + ' s' : '—',

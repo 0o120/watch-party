@@ -76,7 +76,7 @@ export async function findAudio(input: Input, supported: string[], firstOnly = f
     // The MSE MIME parameter for MP3 in an MP4 container is an MPEG-4 object type.
     const param = codec === 'mp3' ? 'mp4a.6B' : await track.getCodecParameterString()
     if (!param || !/^[\w.-]+$/.test(param)) continue
-    const audio = { codec, config, param, sink: new EncodedPacketSink(track) }
+    const audio = { track, codec, config, param, sink: new EncodedPacketSink(track) }
     // Prefer a widely supported alternate over platform-specific surround sound.
     if (codec === 'aac' || codec === 'opus') return audio
     fallback ??= audio

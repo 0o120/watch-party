@@ -5,6 +5,7 @@ const libraries = [
   'lucide',
   'mp4box',
   'mediabunny',
+  '@mediabunny/aac-encoder',
   'trystero',
   '@trystero-p2p/core',
   '@trystero-p2p/nostr',
@@ -12,6 +13,14 @@ const libraries = [
 ]
 const notices =
   'Mediabunny source (MPL-2.0)\nhttps://registry.npmjs.org/mediabunny/-/mediabunny-1.66.8.tgz\n\n' +
+  'AAC encoder source and rebuild instructions (MPL-2.0)\nhttps://registry.npmjs.org/@mediabunny/aac-encoder/-/aac-encoder-1.66.8.tgz\n' +
+  'FFmpeg source (LGPL-2.1 or later)\nhttps://github.com/FFmpeg/FFmpeg/archive/60a2818f76dcd1fee3155b1791304af104a0fc1b.tar.gz\n\n' +
+  ['COPYING.LGPLv2.1', 'LICENSE.md']
+    .map((name) =>
+      readFileSync('node_modules/@mediabunny/aac-encoder/licenses/ffmpeg/' + name, 'utf8'),
+    )
+    .join('\n\n') +
+  '\n\n' +
   libraries
     .map((name) => name + '\n\n' + readFileSync('node_modules/' + name + '/LICENSE', 'utf8'))
     .join('\n\n')

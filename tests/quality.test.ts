@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { AutoRate, original, quality, streamProfile } from '../src/quality'
+import { AutoRate, avcCodec, convertAudio, original, quality, streamProfile } from '../src/quality'
 import type { Info } from '../src/protocol'
 
 const source: Info = {
@@ -11,6 +11,25 @@ const source: Info = {
   mbps: 12,
   mime: 'video/mp4; codecs="hev1.1.6.L63.90, mp4a.40.2"',
 }
+
+test('broadcast MIME matches encoded AAC and the actual AVC decoder configuration', () => {
+  const opus = { ...source, mime: 'video/mp4; codecs="av01.0.12M.10.0.110.09.16.09.0, opus"' }
+  assert.equal(streamProfile(opus, original).mime, opus.mime)
+  assert.ok(convertAudio(opus.mime))
+  assert.ok(!convertAudio(source.mime))
+  for (const preset of ['auto', '1080', '480', 'custom']) {
+    const converted = streamProfile(opus, quality(preset))
+    assert.equal(converted.mime, 'video/mp4; codecs="avc1.420028, mp4a.40.2"')
+  }
+  const silent = { ...source, mime: 'video/mp4; codecs="avc1.640029"' }
+  assert.ok(!convertAudio(silent.mime))
+  assert.equal(streamProfile(silent, quality('720')).mime, 'video/mp4; codecs="avc1.420028"')
+  const data = new Uint8Array([0, 1, 0x42, 0xc0, 0x28, 0])
+  assert.equal(avcCodec(data.subarray(1)), 'avc1.42c028')
+  assert.equal(avcCodec(data.slice(1).buffer), 'avc1.42c028')
+  assert.equal(avcCodec(data.buffer), undefined)
+  assert.equal(avcCodec(undefined), undefined)
+})
 
 test('Original is a true bypass and all encodes respect the source aspect and caps', () => {
   assert.equal(streamProfile(source, original), source)
