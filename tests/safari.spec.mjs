@@ -3,11 +3,17 @@ import { existsSync } from 'node:fs'
 import { run, advancing, frame, inSync, metric, sound, seek, live } from './browser.mjs'
 
 const mac = process.env.MAC_WEBKIT === '1'
+const sdr = mac || process.env.CHECK_DECODER === '1'
+const fixture = sdr ? '.tmp/opus-sdr.mkv' : '.tmp/opus-hdr.mkv'
 for (const software of [false, true]) {
   test(
-    'Safari compatibility with HDR and Opus via ' + (software ? 'software' : 'default') + ' AAC',
+    'Safari compatibility with ' +
+      (sdr ? 'SDR' : 'HDR') +
+      ' and Opus via ' +
+      (software ? 'software' : 'default') +
+      ' AAC',
     async ({ browser, baseURL }) => {
-      test.skip(!existsSync('.tmp/opus-hdr.mkv'), 'Run npm run fixture:opus first')
+      test.skip(!mac && !existsSync(fixture), 'Run npm run fixture:opus first')
       test.skip(software && (live || mac), 'Local encoder fallback test')
       // The primary fixture uses Chrome. Do not pass its browser channel
       // or command-line flags to the independent WebKit process.
@@ -34,9 +40,9 @@ for (const software of [false, true]) {
                   ),
                 })),
               )
-            await h.setInputFiles('#file', '.tmp/opus-hdr.mkv')
+            await h.setInputFiles('#file', fixture)
             await expect(h.locator('#spec')).toContainText(', opus', { timeout: 14000 })
-            await expect(h.locator('#hdrHint')).toContainText('PQ')
+            if (!sdr) await expect(h.locator('#hdrHint')).toContainText('PQ')
             if (!mac) {
               // An unsupported original should explain the problem. A change in
               // broadcast quality must recover the existing room without a reload.
@@ -45,7 +51,7 @@ for (const software of [false, true]) {
               await expect(v.locator('#warning')).toContainText('1080p')
             }
             await h.selectOption('#qualityMode', '1080')
-            await h.selectOption('#hdrMode', 'sdr')
+            if (!sdr) await h.selectOption('#hdrMode', 'sdr')
             await h.click(mac ? '#play' : '#applyQuality')
             await expect(h.locator('#qualityHint')).toContainText('stereo AAC')
             await expect
@@ -62,7 +68,7 @@ for (const software of [false, true]) {
               if (await v.locator('#allow').isVisible()) await v.click('#allow')
             }
             await advancing(v, 0.4)
-            await expect(v.locator('#localColor')).toContainText('SDR by host')
+            if (!sdr) await expect(v.locator('#localColor')).toContainText('SDR by host')
             expect(await v.locator('#film').evaluate((x) => [x.videoWidth, x.videoHeight])).toEqual(
               [1920, 1080],
             )

@@ -3,8 +3,28 @@ import { spawnSync } from 'node:child_process'
 
 mkdirSync('.tmp', { recursive: true })
 // The test tone is present only in the center (dialogue) channel.
-// Reduce the dimensions for virtual machines but keep 10-bit AV1 and PQ.
-const size = process.argv.includes('--hd') ? '1920x1080' : '3840x2160'
+// The macOS VM is the viewer test. Its virtual Chrome host lacks reliable
+// AV1 HDR encoding inputs, so give it SDR AVC and the identical Opus track.
+const sdr = process.argv.includes('--sdr')
+const size = sdr ? '1920x1080' : '3840x2160'
+const video = sdr
+  ? ['-c:v', 'libx264', '-preset', 'veryfast', '-pix_fmt', 'yuv420p']
+  : [
+      '-c:v',
+      'libsvtav1',
+      '-preset',
+      '10',
+      '-pix_fmt',
+      'yuv420p10le',
+      '-color_range',
+      'tv',
+      '-colorspace',
+      'bt2020nc',
+      '-color_primaries',
+      'bt2020',
+      '-color_trc',
+      'smpte2084',
+    ]
 const result = spawnSync(
   'ffmpeg',
   [
@@ -21,27 +41,14 @@ const result = spawnSync(
     'aevalsrc=0|0|0.28*sin(2*PI*440*t)*lt(mod(t\\,1)\\,0.3)|0|0|0:s=48000:c=5.1',
     '-t',
     '20',
-    '-c:v',
-    'libsvtav1',
-    '-preset',
-    '10',
-    '-pix_fmt',
-    'yuv420p10le',
+    ...video,
     '-g',
     '48',
-    '-color_range',
-    'tv',
-    '-colorspace',
-    'bt2020nc',
-    '-color_primaries',
-    'bt2020',
-    '-color_trc',
-    'smpte2084',
     '-c:a',
     'libopus',
     '-b:a',
     '192k',
-    '.tmp/opus-hdr.mkv',
+    sdr ? '.tmp/opus-sdr.mkv' : '.tmp/opus-hdr.mkv',
   ],
   { stdio: 'inherit' },
 )

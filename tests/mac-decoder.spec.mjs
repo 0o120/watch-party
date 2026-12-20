@@ -16,11 +16,9 @@ test('macOS WebKit decodes the host’s actual 1080p SDR and AAC fragments', asy
     const h = await ctx.newPage()
     await h.goto(root + 'tests/probe.html')
     await h.waitForFunction(() => window.opened)
-    await h.setInputFiles('input', '.tmp/opus-hdr.mkv')
+    await h.setInputFiles('input', '.tmp/opus-sdr.mkv')
     await h.waitForFunction(() => window.party.info && !window.party.loading)
-    await h.evaluate(() =>
-      window.party.setQuality({ mode: '1080', height: 1080, mbps: 5, processing: 'sdr' }),
-    )
+    await h.evaluate(() => window.party.setQuality({ mode: '1080', height: 1080, mbps: 5 }))
     await h.click('button')
     await h.waitForFunction(
       () => window.party.last >= 3 || window.party.notice || window.party.error,
