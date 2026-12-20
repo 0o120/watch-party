@@ -141,7 +141,7 @@ npm run build
 npm run e2e
 ```
 
-The Opus fixture uses FFmpeg with libsvtav1 and libopus for 4K HDR video and a center-channel tone in a 5.1 mix. Use `npm run fixture:opus -- --avc` for a smaller 1080p source. The **Test macOS playback** workflow runs a Chrome host and a WebKit viewer on macOS. The local Chromium regression test explicitly rejects Opus to exercise recovery, then verifies actual H.264 and AAC playback, sound and seeking.
+The Opus fixture uses FFmpeg with libsvtav1 and libopus for 4K HDR video and a center-channel tone in a 5.1 mix. Use `npm run fixture:opus -- --hd` for a smaller 1080p source. The **Test macOS playback** workflow runs a Chrome host and a WebKit viewer with a temporary loopback TURN relay on the same Mac. The local Chromium regression test explicitly rejects Opus to exercise recovery, then verifies actual H.264 and AAC playback, sound and seeking.
 
 The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip when their optional files are absent. The local suite uses a supplied MP4 sync clip if present. Set `STEADY_MKV=1` to run the 60-second drift measurement with the generated MKV. Browser tests use separate Playwright contexts, a test-only Nostr adapter and actual WebRTC, video decoding and audio analysis. Fault injection uses a development-only entry point. Set `BROWSER_CHANNEL=msedge` to use installed Edge. For the deployed smoke tests with public signaling and only generated media, run in PowerShell
 
