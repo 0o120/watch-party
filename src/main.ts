@@ -36,6 +36,7 @@ import { quality, streamProfile, type Quality } from './quality'
 import { hdrLabel, type Processing } from './hdr'
 import { pictureControls } from './picture'
 import { composer } from './composer'
+import { fullscreenPlayer } from './fullscreen'
 import { bufferAt, clean, readInvite } from './protocol'
 import './style.css'
 
@@ -273,8 +274,7 @@ function leave(reason = '', keep = false) {
   show('picker', false)
   show('unread', false)
   show('latest', false)
-  if (document.fullscreenElement) void document.exitFullscreen()
-  $('stage').classList.remove('expanded')
+  fullscreen.exit()
   if (!keep) {
     invite = undefined
     history.replaceState(null, '', location.pathname)
@@ -337,6 +337,7 @@ field('file').onchange = () => {
   field('file').value = ''
 }
 const stage = $('stage')
+const fullscreen = fullscreenPlayer(stage, v)
 stage.ondragover = (e) => {
   e.preventDefault()
   if (party?.host) stage.classList.add('drag')
@@ -476,20 +477,8 @@ $('sound').onclick = () => {
   if (!v.muted && !v.volume) v.volume = 0.7
   render()
 }
-$('full').onclick = async () => {
-  if (document.fullscreenElement) await document.exitFullscreen()
-  else if (stage.requestFullscreen && document.fullscreenEnabled) {
-    try {
-      await stage.requestFullscreen()
-    } catch {
-      stage.classList.toggle('expanded')
-    }
-  } else stage.classList.toggle('expanded')
-}
-v.ondblclick = () => $('full').click()
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
-    stage.classList.remove('expanded')
     show('picker', false)
   }
   if (

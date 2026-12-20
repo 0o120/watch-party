@@ -8,6 +8,8 @@
 
 The host can use Space to play or pause and the arrow keys to skip ten seconds. M toggles mute and F toggles fullscreen. Shortcuts are inactive in chat and other form controls.
 
+In fullscreen, the controls fade out after three seconds of playback without interaction. Tap the picture, move the pointer or press Tab to bring them back. The bar stays visible while paused, while adjusting a slider or using keyboard controls, and while Picture settings is open.
+
 ## Chat on phones
 
 Tap the message field to type. When the on-screen keyboard opens, the typing bar follows its top edge and the chat stays in place. On small screens, the video fits above the bar. Tap the down arrow to dismiss the keyboard and keep the draft, or use Send to post a message. The people button beside Chat opens the participant list.
@@ -108,7 +110,7 @@ The generated MP4 and MKV clips stay under `.tmp/`. The 1080p and 4K cases skip 
 
 ```powershell
 $env:LIVE_URL = 'https://0o120.github.io/watch-party/'
-npm run e2e -- --grep "published path|phone chat|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
+npm run e2e -- --grep "published path|phone chat|fullscreen viewer|MKV streaming|delayed mobile|broadcast quality|2160p 4K|HDR playback"
 Remove-Item Env:LIVE_URL
 ```
 
